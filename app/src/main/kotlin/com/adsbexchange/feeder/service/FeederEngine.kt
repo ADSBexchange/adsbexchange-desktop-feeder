@@ -182,9 +182,6 @@ class FeederEngine(
     private var history: HistoryRecorder? = null
     private var historyStore: HistoryStore? = null
     private var lastAircraftSampleMtime = 0L
-    private var statsMtime = 0L
-    /** [HistoryRecorder.loopbackBytes] as of the current stats.json; see [recordHistory]. */
-    private var loopbackAtStats = 0L
     private val watchdog = FeedWatchdog()
     /** readsb's message count from the latest stats sample, for [watchdog] (sampled with the history). */
     private var latestMessages: Long? = null
@@ -842,7 +839,7 @@ class FeederEngine(
             peerCount = s?.peerCount, outlierPercent = s?.outlierPercent, badSyncTimeout = s?.badSyncTimeout,
             requested = s?.requested ?: 0, adsbAircraft = s?.adsbAircraft ?: 0, modesAircraft = s?.modesAircraft ?: 0,
             syncsSent = s?.syncsSent ?: 0, mlatSent = s?.mlatSent ?: 0, bytesSent = s?.bytesSent ?: 0,
-            loopbackBytes = loopbackAtStats, message = s?.message,
+            message = s?.message,
         )
         val prev = st.mlat
         val stateChanged = prev?.readiness != next.readiness || prev.state != next.state ||
@@ -920,18 +917,11 @@ class FeederEngine(
         h.onFeedTick(contributing, st.connectedSinceMs, now)
         mlatClient?.let { c ->
             val s = c.stats
-            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, s.inputBytes, contributing, now)
-        }
-        // readsb rewrites stats.json every 10 s. Note the loopback count when it does, so bytes_out
-        // minus loopback compares the same moment (within a tick).
-        val m = paths.statsJson.lastModified()
-        if (m != statsMtime) {
-            statsMtime = m
-            loopbackAtStats = h.loopbackBytes
+            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, contributing, now)
         }
         if (ticks % (if (visible) HISTORY_SAMPLE_VISIBLE_TICKS else HISTORY_SAMPLE_HIDDEN_TICKS) == 0) {
             HistorySamples.stats(paths)?.let {
-                h.onStats(it.session, it.messages, it.bytesOut, it.maxDistanceM, loopbackAtStats, contributing, now)
+                h.onStats(it.session, it.messages, it.feedBytes, it.maxDistanceM, contributing, now)
                 latestMessages = it.messages
             }
             val mtime = paths.aircraftJson.lastModified()

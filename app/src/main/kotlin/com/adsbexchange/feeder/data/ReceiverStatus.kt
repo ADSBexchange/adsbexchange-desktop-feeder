@@ -16,7 +16,7 @@ data class ReceiverStatus(
     val maxRangeNm: Double?,
     /** Connection state of readsb's feed connector, parsed from its log. */
     val feedState: FeedState,
-    /** This run's totals: messages decoded, bytes readsb sent out, aircraft (tracks) seen. */
+    /** This run's totals: messages decoded, bytes readsb sent on the feed, aircraft (tracks) seen. */
     val messagesTotal: Long?,
     val bytesSent: Long?,
     val aircraftSeen: Long?,
@@ -104,7 +104,9 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             maxRangeNm = stats?.optDoubleOrNull("max_distance")?.let { it / 1852.0 },
             feedState = feedTarget?.let { feedStateFromLog(logLines, it) } ?: FeedState.UNKNOWN,
             messagesTotal = messages,
-            bytesSent = total?.optJSONObject("remote")?.takeIf { it.has("bytes_out") }?.optLong("bytes_out"),
+            // The feed alone, not bytes_out: see HistorySamples.Stats.
+            bytesSent = total?.optJSONObject("remote")?.takeIf { it.has("bytes_out_beast_reduce") }
+                ?.optLong("bytes_out_beast_reduce"),
             aircraftSeen = total?.optJSONObject("tracks")?.takeIf { it.has("all") }?.optLong("all"),
             statsNow = statsRoot?.optDoubleOrNull("now"),
             receiverLat = rxLat,

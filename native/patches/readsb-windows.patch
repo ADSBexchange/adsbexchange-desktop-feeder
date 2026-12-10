@@ -14,6 +14,13 @@ Applied with "git apply" by native/CMakeLists.txt; git apply ignores this header
    on after readsb stopped (librtlsdr's close leaves the GPIO as it is), powering the antenna
    cable until the stick was unplugged. It's turned off before closing now.
 
+6. net_io.c, stats.c, stats.h: not a Windows change. stats.json's bytes_out counts everything readsb
+   sends: the feed, but also the Beast output that the app's MLAT client, and any other program
+   on the PC, reads on 127.0.0.1. The app used to subtract what its MLAT client read, which left
+   other readers in the feed's figure. bytes_out is also printed as a long, 32 bits on Windows,
+   so it wraps at 4 GB. bytes_out_beast_reduce counts the beast-reduce outputs alone, which here
+   is the feed to ADS-B Exchange, in 64 bits.
+
 To regenerate after editing a patched copy of readsb: git diff > native/patches/readsb-windows.patch
 (then re-add this header).
 
@@ -33,6 +40,20 @@ index 3a20ced..b8b3c46 100644
  
      if (Modes.dbModificationTime == modTime)
          goto DBU0;
+diff --git a/net_io.c b/net_io.c
+index 0835ff7..3b16d28 100644
+--- a/net_io.c
++++ b/net_io.c
+@@ -1553,6 +1553,9 @@ static int flushClient(struct client *c, int64_t now) {
+     }
+     if (bytesWritten > 0) {
+         Modes.stats_current.network_bytes_out += bytesWritten;
++        if (c->service && c->service->writer == &Modes.beast_reduce_out) {
++            Modes.stats_current.network_bytes_out_beast_reduce += bytesWritten;
++        }
+         // Advance buffer
+         toWrite -= bytesWritten;
+         c->sendq_len -= bytesWritten;
 diff --git a/readsb.c b/readsb.c
 index 393af05..0676724 100644
 --- a/readsb.c
@@ -102,3 +123,36 @@ index fa7ba28..42457f1 100644
          rtlsdr_close(RTLSDR.dev);
          RTLSDR.dev = NULL;
      }
+diff --git a/stats.c b/stats.c
+index 07b3ec2..4d702d2 100644
+--- a/stats.c
++++ b/stats.c
+@@ -357,6 +357,7 @@ void add_stats(const struct stats *st1, const struct stats *st2, struct stats *t
+ 
+     target->network_bytes_in = st1->network_bytes_in + st2->network_bytes_in;
+     target->network_bytes_out = st1->network_bytes_out + st2->network_bytes_out;
++    target->network_bytes_out_beast_reduce = st1->network_bytes_out_beast_reduce + st2->network_bytes_out_beast_reduce;
+ 
+     target->remote_rejected_unknown_icao = st1->remote_rejected_unknown_icao + st2->remote_rejected_unknown_icao;
+     for (i = 0; i < MODES_MAX_BITERRORS + 1; ++i)
+@@ -578,6 +579,7 @@ static char * appendStatsJson(char *p, char *end, struct stats *st, const char *
+ 
+         p = safe_snprintf(p, end, ",\"bytes_in\": %lu", (long) st->network_bytes_in);
+         p = safe_snprintf(p, end, ",\"bytes_out\": %lu", (long) st->network_bytes_out);
++        p = safe_snprintf(p, end, ",\"bytes_out_beast_reduce\": %llu", (unsigned long long) st->network_bytes_out_beast_reduce);
+ 
+         p = safe_snprintf(p, end, "}");
+     }
+diff --git a/stats.h b/stats.h
+index 9245911..2d3ba94 100644
+--- a/stats.h
++++ b/stats.h
+@@ -106,6 +106,8 @@ struct stats
+   uint32_t remote_ping_rtt[PING_BUCKETS];
+   uint64_t network_bytes_in;
+   uint64_t network_bytes_out;
++  // of network_bytes_out, the part sent on beast-reduce outputs
++  uint64_t network_bytes_out_beast_reduce;
+   // total messages:
+   uint32_t messages_total;
+   // CPR decoding:
