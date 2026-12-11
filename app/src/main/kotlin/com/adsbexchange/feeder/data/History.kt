@@ -93,8 +93,13 @@ data class History(
 
 /** What [HistoryRecorder] samples from readsb's JSON files. */
 object HistorySamples {
-    /** stats.json "total": [session] is readsb's start time, which identifies the session. */
-    class Stats(val session: Long, val messages: Long, val bytesOut: Long, val maxDistanceM: Double?)
+    /**
+     * stats.json "total": [session] is readsb's start time, which identifies the session. [feedBytes]
+     * is what readsb sent on the feed (bytes_out_beast_reduce, which readsb-windows.patch adds). Not
+     * its bytes_out, which also counts the Beast output read on 127.0.0.1 by the MLAT client and by
+     * any other program on the PC, and wraps at 4 GB on Windows.
+     */
+    class Stats(val session: Long, val messages: Long, val feedBytes: Long, val maxDistanceM: Double?)
 
     /** A position heard in the last minute: distance and bearing from the receiver. */
     class Position(val nm: Double, val bearingDeg: Double)
@@ -116,7 +121,7 @@ object HistorySamples {
         return Stats(
             session = total.optDouble("start").takeIf { it.isFinite() }?.toLong() ?: return null,
             messages = total.optLong("messages_valid"),
-            bytesOut = total.optJSONObject("remote")?.optLong("bytes_out") ?: 0,
+            feedBytes = total.optJSONObject("remote")?.optLong("bytes_out_beast_reduce") ?: 0,
             maxDistanceM = total.optDoubleOrNull("max_distance"),
         )
     }

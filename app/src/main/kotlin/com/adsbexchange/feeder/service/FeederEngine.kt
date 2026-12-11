@@ -13,11 +13,14 @@ import com.adsbexchange.feeder.data.FeederStatus.State
 import com.adsbexchange.feeder.data.HistoryRecorder
 import com.adsbexchange.feeder.data.HistorySamples
 import com.adsbexchange.feeder.data.HistoryStore
+import com.adsbexchange.feeder.data.Lan
 import com.adsbexchange.feeder.data.MlatReadiness
 import com.adsbexchange.feeder.data.MlatStatus
 import com.adsbexchange.feeder.data.ReceiverSource
 import com.adsbexchange.feeder.data.StationLocation
 import com.adsbexchange.feeder.data.RestartBudget
+import com.adsbexchange.feeder.data.ShareStatus
+import com.adsbexchange.feeder.data.Sharing
 import com.adsbexchange.feeder.data.StatsStatus
 import com.adsbexchange.feeder.data.Tuners
 import com.adsbexchange.feeder.data.appendAppLog
@@ -91,6 +94,10 @@ class FeederEngine(
     private val conditions: PowerConditions = PowerConditions.Windows,
     /** How often to look for mains power again while paused on battery (shortened in tests). */
     private val powerPollMs: Long = POWER_POLL_MS,
+    /** Where other devices connect while sharing is on (a free port in tests); see [updateSharing]. */
+    private val sharePort: Int = FeederSettings.SHARE_PORT,
+    /** How often to ask Windows what network the PC is on while sharing is on (shortened in tests). */
+    private val shareCheckMs: Long = SHARE_CHECK_MS,
 ) {
     /**
      * Tests only: read a UC8 I/Q capture instead of the SDR, feed a local sink instead of ADS-B
@@ -163,6 +170,12 @@ class FeederEngine(
     private var refusedStick: RefusedStick? = null
     private var settings: FeederSettings? = null
     private var settingsMtime = 0L
+    /** Sharing with the network, while it's on and allowed, and the address it listens on; see [updateSharing]. */
+    private var relay: BeastRelay? = null
+    private var relayLan: Lan? = null
+    private var shareCheckedMs = 0L
+    /** readsb's Beast output in this run, on 127.0.0.1. */
+    private var runBeastPort = 0
     private var lastPushedLocation: StationLocation? = null
     /** The gain and bias tee this readsb run was started with; see [tick]. */
     private var runGain: String? = null
@@ -182,9 +195,6 @@ class FeederEngine(
     private var history: HistoryRecorder? = null
     private var historyStore: HistoryStore? = null
     private var lastAircraftSampleMtime = 0L
-    private var statsMtime = 0L
-    /** [HistoryRecorder.loopbackBytes] as of the current stats.json; see [recordHistory]. */
-    private var loopbackAtStats = 0L
     private val watchdog = FeedWatchdog()
     /** readsb's message count from the latest stats sample, for [watchdog] (sampled with the history). */
     private var latestMessages: Long? = null
@@ -434,6 +444,8 @@ class FeederEngine(
         // never feed under a made-up identity. An error, so the run is tried again shortly (guarded).
         if (feedTo != null && s.uuid.isBlank()) throw IOException("no feeder ID: settings.json can't be read")
         val beastPort = pickBeastPort()
+        runBeastPort = beastPort
+        shareCheckedMs = 0
         // readsb reads the feeder ID from here (--uuid-file); see FeederSettings.readsbArgs.
         if (feedTo != null) writeAtomically(paths.uuidFile, s.uuid)
         val args = s.readsbArgs(paths, server.port, feedTo, beastPort, testRun?.inputFile, network)
@@ -560,6 +572,7 @@ class FeederEngine(
             teardown()
             return waitForMains()
         }
+        updateSharing(s, System.currentTimeMillis())
         // readsb reads its source, the gain and the bias tee only when it starts, so a change
         // (Settings) means starting it again. The gain and the bias tee are the stick's.
         if (test == null && s.networkSource() != runSource) {
@@ -710,6 +723,70 @@ class FeederEngine(
         clearCrashLoop(announce = true)
     }
 
+    /**
+     * Settings > Sharing: while it's on, other devices on the network can read what the receiver
+     * hears, through a [BeastRelay] on the PC's network address. Only while Windows has that network
+     * set to Private; asked again every [shareCheckMs], as a laptop moves between networks, and the
+     * relay goes the moment the answer changes. Off, or between runs, nothing listens.
+     */
+    private fun updateSharing(s: FeederSettings, now: Long) {
+        val shown = _status.value.share
+        if (!s.shareOnNetwork) {
+            if (relay != null) stopSharing("turned off in Settings")
+            if (shown != null) publish { it.copy(share = null) }
+            return
+        }
+        if (shown != null && now - shareCheckedMs < shareCheckMs) {
+            val clients = relay?.clients ?: 0
+            if (clients != shown.clients) publish { it.copy(share = shown.copy(clients = clients)) }
+            return
+        }
+        shareCheckedMs = now
+        val lan = conditions.lan()
+        var state = when {
+            lan == null -> Sharing.NO_NETWORK
+            !conditions.privateNetwork(lan) -> Sharing.NOT_PRIVATE
+            else -> Sharing.ON
+        }
+        if (relay != null && (state != Sharing.ON || lan != relayLan)) {
+            stopSharing(when (state) {
+                Sharing.NOT_PRIVATE -> "Windows no longer has this network set to Private"
+                Sharing.NO_NETWORK -> "this PC left the network"
+                else -> "this PC's address changed"
+            })
+        }
+        if (state == Sharing.ON && relay == null) {
+            try {
+                relay = BeastRelay(lan!!, sharePort, runBeastPort, ::log).also { it.start() }
+                relayLan = lan
+            } catch (e: IOException) {
+                state = Sharing.PORT_IN_USE
+            }
+        }
+        val running = relay
+        val next = ShareStatus(
+            state, address = lan?.address?.hostAddress?.takeIf { running != null },
+            port = running?.port ?: sharePort, clients = running?.clients ?: 0,
+        )
+        if (next == shown) return
+        if (next.copy(clients = 0) != shown?.copy(clients = 0)) {
+            log(when (state) {
+                Sharing.ON -> "sharing: other devices on this network can read the receiver at ${next.address} port ${next.port}"
+                Sharing.NOT_PRIVATE -> "sharing: not sharing, as Windows doesn't have this network set to Private"
+                Sharing.NO_NETWORK -> "sharing: not sharing, as this PC has no address on a home or office network"
+                Sharing.PORT_IN_USE -> "sharing: not sharing, as another program on this PC has port $sharePort"
+            })
+        }
+        publish { it.copy(share = next) }
+    }
+
+    private fun stopSharing(why: String) {
+        log("sharing: stopped ($why)")
+        runCatching { relay?.close() }
+        relay = null
+        relayLan = null
+    }
+
     /** Stops readsb and starts it again at once, for a setting it only reads at start. Not a crash. */
     private fun restartReadsb(why: String) {
         log("$why; restarting readsb")
@@ -757,6 +834,10 @@ class FeederEngine(
         if (_status.value.stats != null || _status.value.statsPausedMetered) publish { it.copy(stats = null, statsPausedMetered = false) }
         step("closing the position server") { gpsd?.close() }
         gpsd = null
+        step("stopping the sharing") { relay?.close() }
+        relay = null
+        relayLan = null
+        if (_status.value.share != null) publish { it.copy(share = null) }
         feedWatcher = null
         sourceWatcher = null
         readsb = null
@@ -842,7 +923,7 @@ class FeederEngine(
             peerCount = s?.peerCount, outlierPercent = s?.outlierPercent, badSyncTimeout = s?.badSyncTimeout,
             requested = s?.requested ?: 0, adsbAircraft = s?.adsbAircraft ?: 0, modesAircraft = s?.modesAircraft ?: 0,
             syncsSent = s?.syncsSent ?: 0, mlatSent = s?.mlatSent ?: 0, bytesSent = s?.bytesSent ?: 0,
-            loopbackBytes = loopbackAtStats, message = s?.message,
+            message = s?.message,
         )
         val prev = st.mlat
         val stateChanged = prev?.readiness != next.readiness || prev.state != next.state ||
@@ -920,18 +1001,11 @@ class FeederEngine(
         h.onFeedTick(contributing, st.connectedSinceMs, now)
         mlatClient?.let { c ->
             val s = c.stats
-            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, s.inputBytes, contributing, now)
-        }
-        // readsb rewrites stats.json every 10 s. Note the loopback count when it does, so bytes_out
-        // minus loopback compares the same moment (within a tick).
-        val m = paths.statsJson.lastModified()
-        if (m != statsMtime) {
-            statsMtime = m
-            loopbackAtStats = h.loopbackBytes
+            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, contributing, now)
         }
         if (ticks % (if (visible) HISTORY_SAMPLE_VISIBLE_TICKS else HISTORY_SAMPLE_HIDDEN_TICKS) == 0) {
             HistorySamples.stats(paths)?.let {
-                h.onStats(it.session, it.messages, it.bytesOut, it.maxDistanceM, loopbackAtStats, contributing, now)
+                h.onStats(it.session, it.messages, it.feedBytes, it.maxDistanceM, contributing, now)
                 latestMessages = it.messages
             }
             val mtime = paths.aircraftJson.lastModified()
@@ -997,6 +1071,8 @@ class FeederEngine(
         const val MLAT_LOG_EVERY_MS = 10 * 60_000L
         /** While paused on battery, how often to look for mains power. */
         const val POWER_POLL_MS = 5_000L
+        /** How often to ask Windows what network the PC is on, while sharing is on. */
+        private const val SHARE_CHECK_MS = 10_000L
         /** How often to ask Windows whether the connection is metered. */
         private const val METERED_CHECK_MS = 30_000L
 
