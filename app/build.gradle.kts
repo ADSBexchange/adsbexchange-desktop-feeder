@@ -278,7 +278,7 @@ val compileInstaller = tasks.register<Exec>("compileInstaller") {
     inputs.file(wixWork.map { it.file("AppFiles.wxs") })
     outputs.dir(wixWork.map { it.dir("obj") })
     executable = wixDir.get().file("candle.exe").asFile.absolutePath
-    args("-nologo", "-arch", "x64", "-ext", "WixUIExtension", "-ext", "WixUtilExtension",
+    args("-nologo", "-arch", "x64", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-ext", "WixFirewallExtension",
         "-dVersion=$appVersion",
         "-dAppDir=${appImage.get().asFile.absolutePath}",
         "-dArt=${installerSrc.dir("art").asFile.absolutePath}",
@@ -306,7 +306,7 @@ val linkInstaller = tasks.register<Exec>("linkInstaller") {
     // Per machine since 0.5.16. ICE38/43/57 judge the shortcut components as if the Start menu and
     // desktop folders were the user's, but in a per-machine install (ALLUSERS=1) they're the
     // all-users ones, keyed under HKLM: a known false positive for per-machine shortcuts.
-    args("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-cultures:en-us",
+    args("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-ext", "WixFirewallExtension", "-cultures:en-us",
         "-sice:ICE38", "-sice:ICE43", "-sice:ICE57", "-spdb",
         wixWork.get().file("obj/Product.wixobj").asFile.absolutePath,
         wixWork.get().file("obj/AppFiles.wixobj").asFile.absolutePath,

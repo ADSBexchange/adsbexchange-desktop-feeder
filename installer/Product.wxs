@@ -17,7 +17,8 @@
   Variables from the build: Version, AppDir (the app folder), Art (installer/art), LicenseRtf, IconFile.
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
-     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension"
+     xmlns:fire="http://schemas.microsoft.com/wix/FirewallExtension">
 
   <!-- Same upgrade code as every earlier MSI. Never change it. -->
   <Product Id="*" Name="ADS-B Exchange Feeder" Language="1033" Version="$(var.Version)"
@@ -111,6 +112,26 @@
       </Component>
     </DirectoryRef>
 
+    <!-- For Settings > Sharing, "Let other devices on my network read it too" (off as installed;
+         with it off the app listens on nothing but 127.0.0.1, and this rule lets nothing in).
+         With it on, the app listens on the PC's network address, port 30005 (FeederSettings.SHARE_PORT),
+         and Windows Firewall would otherwise ask, of someone who may not be an administrator, whether
+         to let it: for Private and Public networks alike. This lets in exactly what the setting
+         means: that one port, to the app alone, on networks Windows has as Private, from addresses on
+         the same subnet. The app applies the same limits itself (BeastRelay), firewall or no firewall.
+         A firewall that can't take the rule (the service off, another product's) doesn't fail the
+         install. -->
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="ShareFirewallRule" Guid="3b1f2c5e-6a0d-4b7e-9c41-ad5bde5c0017">
+        <RegistryValue Root="HKLM" Key="Software\ADS-B Exchange\Feeder" Name="ShareFirewallRule"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <fire:FirewallException Id="ShareOnNetwork" Name="ADS-B Exchange Feeder (sharing with your network)"
+                                Description="Lets devices on your private network read what the receiver hears, while that's turned on in the feeder's Settings, under Sharing."
+                                Program="[INSTALLDIR]ADS-B Exchange Feeder.exe" Port="30005" Protocol="tcp"
+                                Profile="private" Scope="localSubnet" IgnoreFailure="yes" />
+      </Component>
+    </DirectoryRef>
+
     <!-- What the driver helper leaves beside itself: its log (its staging folder it deletes itself). -->
     <DirectoryRef Id="ResourcesFolder">
       <Component Id="DriverHelperCleanup" Guid="3b1f2c5e-6a0d-4b7e-9c41-ad5bde5c0016">
@@ -155,6 +176,7 @@
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartWithWindows" />
+      <ComponentRef Id="ShareFirewallRule" />
     </Feature>
 
     <!-- Branded standard UI: welcome + licence, progress, finish with "Open ADS-B Exchange Feeder". -->
