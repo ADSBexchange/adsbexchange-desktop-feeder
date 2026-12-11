@@ -51,6 +51,12 @@ and the app stops and says so; one with an FC0013 barely reaches it, and the app
 an amplifier at the antenna that's powered through the cable, turn on
 **Power an amplifier through the antenna cable (bias tee)** under Settings > Receiver.
 
+**More than one RTL-SDR plugged in?** The feeder keeps to the stick it used last, as long as that
+one is plugged in. To say which one it uses, choose it under Settings > Receiver, where an
+**RTL-SDR** list appears when there's more than one: the feeder then uses only that stick, and
+waits for it when it isn't there. Sticks are told apart by their serial numbers, so two with the
+same one (many come as `00000001`) can't be: give one of them another with `rtl_eeprom -s`.
+
 **Already have a receiver on your network?** A Raspberry Pi running dump1090-fa or readsb (or a
 feeder image built on them) can feed ADS-B Exchange through the app instead, with no second antenna
 or stick. In Settings > Receiver, choose **Another receiver on the network** and enter its address;
@@ -108,6 +114,7 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 | The MLAT client (a Kotlin port of mlat-client) | `mlat/` |
 | Stats uploads, as ADS-B Exchange's stats package sends them | `service/StatsUploader.kt` |
 | Finding sticks and installing WinUSB | `service/SdrDriver.kt`, `native/rtlsdr-driver/` |
+| Which stick readsb opens when there's more than one | `service/StickChoice.kt` |
 | Windows calls through JNA: connection owners, job object, keep awake, power and metered status | `service/Win32.kt`, `service/PowerConditions.kt` |
 | Checking GitHub for a newer release | `service/UpdateChecker.kt` |
 | Settings, paths and lifetime history | `data/` |
@@ -123,10 +130,11 @@ driver on the stick's interface 0, which users normally install by hand with Zad
 `rtlsdr-driver.exe` (`native/rtlsdr-driver/`) does it for them, using
 [libwdi](https://github.com/pbatard/libwdi), the library behind Zadig:
 
-- `rtlsdr-driver list` reports RTL-SDR sticks (librtlsdr's table of USB IDs) and their current
-  driver, as JSON, without admin rights.
+- `rtlsdr-driver list` reports RTL-SDR sticks (librtlsdr's table of USB IDs), their current
+  driver and their serial numbers, as JSON, without admin rights.
 - `rtlsdr-driver install` runs elevated, through Windows' permission prompt, when a stick without
-  WinUSB is plugged in.
+  WinUSB is plugged in. With a stick chosen in Settings, it's `install --serial <serial>`: only
+  that stick's driver is changed.
 
 **What the install changes on the PC** (your IT people may want to know, since it touches the
 machine's certificate stores):
