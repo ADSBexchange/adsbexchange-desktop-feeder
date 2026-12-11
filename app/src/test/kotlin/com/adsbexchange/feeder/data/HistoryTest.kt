@@ -112,7 +112,7 @@ class HistoryTest {
     @Test
     fun keepsAtMostMaxDays() {
         val r = fresh()
-        repeat(History.MAX_DAYS + 10) { d -> r.onStats(1, (d + 1).toLong(), 0, null, true, day0 + d * HistoryRecorder.DAY_MS) }
+        repeat(History.MAX_DAYS + 10) { d -> r.onStats(1, (d + 1).toLong(), 0, null, true, day0 + (d * HistoryRecorder.DAY_MS)) }
         val days = r.snapshot(day0).days
         assertEquals(History.MAX_DAYS, days.size)
         assertEquals(20_000 + 10, days.first().day)

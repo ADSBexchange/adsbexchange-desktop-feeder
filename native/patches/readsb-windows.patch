@@ -16,8 +16,7 @@ Applied with "git apply" by native/CMakeLists.txt; git apply ignores this header
 
 6. net_io.c, stats.c, stats.h: not a Windows change. stats.json's bytes_out counts everything readsb
    sends: the feed, but also the Beast output that the app's MLAT client, and any other program
-   on the PC, reads on 127.0.0.1. The app used to subtract what its MLAT client read, which left
-   other readers in the feed's figure. bytes_out is also printed as a long, 32 bits on Windows,
+   on the PC, reads on 127.0.0.1. bytes_out is also printed as a long, 32 bits on Windows,
    so it wraps at 4 GB. bytes_out_beast_reduce counts the beast-reduce outputs alone, which here
    is the feed to ADS-B Exchange, in 64 bits.
 

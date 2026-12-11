@@ -160,7 +160,7 @@ class FeederEngineTest {
         val maxDistanceM = HistorySamples.stats(paths)?.maxDistanceM
         assertTrue("readsb's max_distance: $maxDistanceM", (maxDistanceM ?: 0.0) > 1852.0)
         // "Sent to ADS-B Exchange" is the feed alone (readsb-windows.patch, item 6). readsb's total
-        // also counts what the other program read, which used to end up in the figure.
+        // also counts what the other program read.
         val remote = JSONObject(paths.statsJson.readText()).getJSONObject("total").getJSONObject("remote")
         val feedBytes = remote.getLong("bytes_out_beast_reduce")
         assertTrue("the other program read readsb's output: ${otherReader.get()}", otherReader.get() > 1000)
