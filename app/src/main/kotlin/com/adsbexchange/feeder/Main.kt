@@ -244,6 +244,7 @@ private fun trayText(s: FeederStatus): String = if (s.sdrFailing && s.state != S
         Reason.NO_SDR -> "no RTL-SDR found"
         Reason.NEEDS_DRIVER -> "RTL-SDR needs its driver"
         Reason.UNSUPPORTED_TUNER -> "this RTL-SDR can't receive ADS-B"
+        Reason.CHOSEN_STICK_MISSING -> "the chosen RTL-SDR isn't plugged in"
         Reason.ON_BATTERY -> "paused on battery"
         Reason.ENGINE_ERROR -> "restarting after an error"
         else -> "starting"

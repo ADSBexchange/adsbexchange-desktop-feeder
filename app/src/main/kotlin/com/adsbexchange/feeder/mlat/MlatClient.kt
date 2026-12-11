@@ -73,8 +73,6 @@ class MlatClient(
         val mlatSent: Long = 0,
         val bytesSent: Long = 0,
         val bytesReceived: Long = 0,
-        /** Beast data read from readsb on loopback. readsb counts it in its own bytes_out. */
-        val inputBytes: Long = 0,
         val message: String? = null,
     )
 
@@ -162,7 +160,7 @@ class MlatClient(
             requested = coordinator.requestedCount,
             adsbAircraft = adsb, modesAircraft = modes,
             syncsSent = coordinator.syncsSent, mlatSent = coordinator.mlatSent,
-            bytesSent = server.txBytes, bytesReceived = server.rxBytes, inputBytes = input.rxBytes,
+            bytesSent = server.txBytes, bytesReceived = server.rxBytes,
             receiverConnected = input.connected,
         )
     }
@@ -282,7 +280,6 @@ class MlatClient(
 
     private inner class InputConnection : Connection("readsb (${config.inputHost}:${config.inputPort})") {
         var connected = false
-        var rxBytes = 0L; private set
         private var lastData = 0.0
         private val residual = ByteArray(65536)
         private var residualLen = 0
@@ -318,7 +315,6 @@ class MlatClient(
                 verified = true
             }
             lastData = now()
-            rxBytes += len
             if (residualLen + len > residual.size) throw IllegalStateException("parser broken - buffer not being consumed")
             System.arraycopy(buf, 0, residual, residualLen, len)
             residualLen += len

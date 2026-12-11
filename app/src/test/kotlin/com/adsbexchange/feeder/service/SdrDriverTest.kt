@@ -34,6 +34,30 @@ class SdrDriverTest {
     }
 
     @Test
+    fun parsesEachSticksSerialNumber() {
+        val scan = SdrDriver.parse(
+            """
+            {"vid":"0bda","pid":"2838","composite":true,"mi":0,"name":"Generic RTL2832U OEM","desc":"Bulk-In, Interface (Interface 0)","driver":"WinUSB","serial":"00001090","winusb":true}
+            {"vid":"0bda","pid":"2832","composite":false,"mi":-1,"name":"Generic RTL2832U","desc":"RTL2832U","driver":"WINUSB","serial":null,"winusb":true}
+            {"vid":"0bda","pid":"2832","composite":false,"mi":-1,"name":"Generic RTL2832U","desc":"RTL2832U","driver":"WINUSB","winusb":true}
+            """.trimIndent()
+        )
+        // The third is what a helper from before serials were listed prints.
+        assertEquals(listOf("00001090", null, null), scan.sticks.map { it.serial })
+    }
+
+    @Test
+    fun theElevatedHelperIsOnlyEverGivenAPlainSerialNumber() {
+        assertEquals("install", SdrDriver.installArguments(null))
+        assertEquals("install --serial 00001090", SdrDriver.installArguments("00001090"))
+        assertEquals("install --serial stx:1090:0", SdrDriver.installArguments("stx:1090:0"))
+        // It runs as administrator, and the serial comes from a file the user's programs can write.
+        listOf("1090 --all", "1090\" \"x", "a&calc", "", " ", "..\\x").forEach {
+            assertEquals(it, "install", SdrDriver.installArguments(it))
+        }
+    }
+
+    @Test
     fun oneStickWithWinusbIsEnough() {
         val scan = SdrDriver.parse(
             """{"vid":"0bda","pid":"2838","composite":true,"mi":0,"name":"Generic RTL2832U OEM","desc":"x","driver":"WinUSB","winusb":true}"""

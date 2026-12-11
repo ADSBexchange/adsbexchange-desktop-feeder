@@ -44,15 +44,7 @@ class HistoryRecorder(
     private var lastSyncs = 0L
     private var lastMlat = 0L
     private var lastMlatBytes = 0L
-    private var lastMlatInput = 0L
     private var lastFeedTickMs: Long? = null
-
-    /**
-     * Beast data the MLAT client read from readsb on loopback this session. readsb counts it in
-     * its bytes_out, but it never leaves the PC, so it's subtracted from the feed's bytes.
-     */
-    var loopbackBytes = 0L
-        private set
 
     /** Every tick. [connectedSinceMs] is when the current feed connection came up. */
     fun onFeedTick(contributing: Boolean, connectedSinceMs: Long?, nowMs: Long) {
@@ -73,13 +65,11 @@ class HistoryRecorder(
     }
 
     /**
-     * From readsb's stats.json: the session's start time and its running totals. [loopbackAtStats]
-     * is [loopbackBytes] as of when readsb wrote that stats.json (it does so every 10 s), so the two
-     * counters describe the same moment.
+     * From readsb's stats.json: the session's start time and its running totals. [feedBytes] is what
+     * it sent on the feed alone ([HistorySamples.Stats.feedBytes]).
      */
     fun onStats(
-        session: Long, messagesTotal: Long, bytesOut: Long, maxDistanceM: Double?, loopbackAtStats: Long,
-        contributing: Boolean, nowMs: Long,
+        session: Long, messagesTotal: Long, feedBytes: Long, maxDistanceM: Double?, contributing: Boolean, nowMs: Long,
     ) {
         if (session != statsSession) {
             statsSession = session
@@ -88,8 +78,6 @@ class HistoryRecorder(
         }
         val dMessages = (messagesTotal - lastMessages).coerceAtLeast(0)
         lastMessages = maxOf(lastMessages, messagesTotal)
-        // Within a tick of each other, not exactly the same moment: never go back.
-        val feedBytes = (bytesOut - loopbackAtStats).coerceAtLeast(0)
         val dBytes = (feedBytes - lastFeedBytes).coerceAtLeast(0)
         lastFeedBytes = maxOf(lastFeedBytes, feedBytes)
         if (!contributing) return
@@ -101,18 +89,17 @@ class HistoryRecorder(
     }
 
     /** From the MLAT client's counters; [client] identifies the client instance. */
-    fun onMlat(client: Any, syncs: Long, mlat: Long, bytes: Long, inputBytes: Long, contributing: Boolean, nowMs: Long) {
+    fun onMlat(client: Any, syncs: Long, mlat: Long, bytes: Long, contributing: Boolean, nowMs: Long) {
         if (client !== mlatClient) {
             mlatClient = client
-            lastSyncs = 0; lastMlat = 0; lastMlatBytes = 0; lastMlatInput = 0
+            lastSyncs = 0; lastMlat = 0; lastMlatBytes = 0
         }
         fun delta(now: Long, last: Long) = (now - last).coerceAtLeast(0)
         val dSyncs = delta(syncs, lastSyncs)
         val dMlat = delta(mlat, lastMlat)
         val dBytes = delta(bytes, lastMlatBytes)
-        loopbackBytes += delta(inputBytes, lastMlatInput)
         lastSyncs = maxOf(lastSyncs, syncs); lastMlat = maxOf(lastMlat, mlat)
-        lastMlatBytes = maxOf(lastMlatBytes, bytes); lastMlatInput = maxOf(lastMlatInput, inputBytes)
+        lastMlatBytes = maxOf(lastMlatBytes, bytes)
         if (!contributing) return
         mlatSyncs += dSyncs
         mlatMessages += dMlat

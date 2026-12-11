@@ -43,6 +43,11 @@ data class FeederStatus(
     val beastPort: Int? = null,
     /** The RTL-SDR stick found, by librtlsdr's name ("Generic RTL2832U OEM"); null if none or unknown. */
     val stickName: String? = null,
+    /**
+     * The serial number of the stick readsb opened, once it has said; while waiting for the stick
+     * chosen in Settings ([Reason.CHOSEN_STICK_MISSING]), that one's.
+     */
+    val stickSerial: String? = null,
     /** The stick's tuner as librtlsdr names it ("Fitipower FC0013"), once readsb has said; see [Tuners]. */
     val tuner: String? = null,
     /** The driver Windows has bound to the stick when it isn't WinUSB (shown with [Reason.NEEDS_DRIVER]). */
@@ -77,6 +82,11 @@ data class FeederStatus(
          * engine waits for another stick (STARTING), or for Start when it can't see the sticks (STOPPED).
          */
         UNSUPPORTED_TUNER,
+        /**
+         * The RTL-SDR chosen in Settings > Receiver ([stickSerial]) isn't plugged in. Another one may
+         * be, but that's there for something else: the engine waits for the chosen one.
+         */
+        CHOSEN_STICK_MISSING,
     }
 
     /** Installing WinUSB for the stick (rtlsdr-driver.exe, behind Windows' permission prompt). */
@@ -114,11 +124,6 @@ data class MlatStatus(
     val syncsSent: Long = 0,
     val mlatSent: Long = 0,
     val bytesSent: Long = 0,
-    /**
-     * This readsb session's Beast data read by the MLAT client on loopback, as of readsb's current
-     * stats.json. readsb counts it in its bytes_out, so it's subtracted to get what the feed sent.
-     */
-    val loopbackBytes: Long = 0,
     /** Server message of the day, or why it refused the connection. */
     val message: String? = null,
 ) {
@@ -129,7 +134,7 @@ data class MlatStatus(
         .put("badSyncTimeout", badSyncTimeout ?: JSONObject.NULL)
         .put("requested", requested).put("adsbAircraft", adsbAircraft).put("modesAircraft", modesAircraft)
         .put("syncsSent", syncsSent).put("mlatSent", mlatSent).put("bytesSent", bytesSent)
-        .put("loopbackBytes", loopbackBytes).put("message", message ?: JSONObject.NULL)
+        .put("message", message ?: JSONObject.NULL)
 
     companion object {
         fun fromJson(o: JSONObject?): MlatStatus? = o?.let {
@@ -147,7 +152,6 @@ data class MlatStatus(
                 syncsSent = it.optLong("syncsSent"),
                 mlatSent = it.optLong("mlatSent"),
                 bytesSent = it.optLong("bytesSent"),
-                loopbackBytes = it.optLong("loopbackBytes"),
                 message = it.optStringOrNull("message"),
             )
         }

@@ -71,8 +71,8 @@ class FeederEngine(
     private val paths: FeederPaths,
     private val findReadsb: () -> File? = ReadsbProcess::findExecutable,
     private val sdrProbe: SdrProbe = SdrDriver.HelperProbe(SdrDriver.findExecutable()),
-    private val installDriver: () -> SdrDriver.Outcome = {
-        SdrDriver.findExecutable()?.let { SdrDriver.installElevated(it, File(paths.root, DRIVER_LOG)) }
+    private val installDriver: (serial: String?) -> SdrDriver.Outcome = { serial ->
+        SdrDriver.findExecutable()?.let { SdrDriver.installElevated(it, File(paths.root, DRIVER_LOG), serial) }
             ?: SdrDriver.Outcome.FAILED
     },
     /**
@@ -167,6 +167,10 @@ class FeederEngine(
     /** The gain and bias tee this readsb run was started with; see [tick]. */
     private var runGain: String? = null
     private var runBiasTee = false
+    /** The stick chosen in Settings when this readsb run started (null: automatic); see [tick]. */
+    private var runStick: String? = null
+    /** This run's stick has been read from readsb's log; see [checkStick]. */
+    private var stickChecked = false
     /** The other receiver this readsb run reads, as "host,port"; null for the stick. See [tick]. */
     private var runSource: String? = null
     /** Follows readsb.log for the connection to [runSource]. */
@@ -182,9 +186,6 @@ class FeederEngine(
     private var history: HistoryRecorder? = null
     private var historyStore: HistoryStore? = null
     private var lastAircraftSampleMtime = 0L
-    private var statsMtime = 0L
-    /** [HistoryRecorder.loopbackBytes] as of the current stats.json; see [recordHistory]. */
-    private var loopbackAtStats = 0L
     private val watchdog = FeedWatchdog()
     /** readsb's message count from the latest stats sample, for [watchdog] (sampled with the history). */
     private var latestMessages: Long? = null
@@ -338,7 +339,9 @@ class FeederEngine(
             log("setting up the WinUSB driver (Windows asks for permission)")
             val driverLog = File(paths.root, DRIVER_LOG)
             val logFrom = driverLog.length()
-            val outcome = runCatching { installDriver() }.getOrDefault(SdrDriver.Outcome.FAILED)
+            // With a stick chosen in Settings, only that one: another may be there for something else.
+            val outcome = runCatching { installDriver(chosenStick(FeederSettings.load(paths))) }
+                .getOrDefault(SdrDriver.Outcome.FAILED)
             // The helper ran elevated with no console; copy what it said into our log.
             runCatching {
                 driverLog.readText().drop(logFrom.toInt()).lineSequence().filter { it.isNotBlank() }
@@ -374,6 +377,7 @@ class FeederEngine(
         val network = if (testRun != null) testRun.networkSource else s.networkSource()
         runSource = network
         var stick: SdrStick? = null
+        var device: String? = null
         if (testRun == null) {
             if (!s.feedOnBattery && conditions.onBattery()) return waitForMains()
             if (waitingFor == Reason.ON_BATTERY) {
@@ -383,6 +387,7 @@ class FeederEngine(
             // Reading another receiver: no stick to wait for.
             if (network == null) {
                 val scan = sdrProbe.scan()
+                runStick = chosenStick(s)
                 refusedStick?.let { refused ->
                     // Still the stick whose tuner can't receive 1090 MHz: keep waiting, and say so
                     // again, as the status may be something else's by now (a pause on battery, or a
@@ -392,8 +397,17 @@ class FeederEngine(
                     }
                     refusedStick = null
                 }
-                if (scan != null && !scan.ready) return waitForStick(scan)
-                stick = scan?.sticks?.firstOrNull { it.winusb }
+                // Without the stick check, readsb finds the chosen stick itself, or says it can't.
+                device = runStick
+                if (scan != null) {
+                    when (val pick = StickChoice.pick(scan, runStick, s.lastStickSerial)) {
+                        is StickChoice.Pick.Wait -> return waitForStick(pick)
+                        is StickChoice.Pick.Use -> {
+                            stick = pick.stick
+                            device = pick.device
+                        }
+                    }
+                }
             }
             waitingFor = null
         }
@@ -436,7 +450,7 @@ class FeederEngine(
         val beastPort = pickBeastPort()
         // readsb reads the feeder ID from here (--uuid-file); see FeederSettings.readsbArgs.
         if (feedTo != null) writeAtomically(paths.uuidFile, s.uuid)
-        val args = s.readsbArgs(paths, server.port, feedTo, beastPort, testRun?.inputFile, network)
+        val args = s.readsbArgs(paths, server.port, feedTo, beastPort, testRun?.inputFile, network, device)
         logStart = paths.logFile.length()
         log("starting readsb: ${args.joinToString(" ")}")
         val process = try {
@@ -456,6 +470,7 @@ class FeederEngine(
         keepAwake.set(true)
         ticks = 0
         tunerChecked = false
+        stickChecked = false
         publish {
             FeederStatus(
                 State.RUNNING, feeding = feedTo != null, feedTarget = feedTo,
@@ -471,17 +486,22 @@ class FeederEngine(
     }
 
     /** No usable stick yet: say why, and look again shortly. readsb isn't started. */
-    private fun waitForStick(scan: SdrScan) {
-        val reason = if (scan.needsDriver) Reason.NEEDS_DRIVER else Reason.NO_SDR
-        val first = scan.sticks.firstOrNull()
+    private fun waitForStick(wait: StickChoice.Pick.Wait) {
+        val reason = wait.reason
+        val stick = wait.stick
         if (reason != waitingFor) {
             waitingFor = reason
-            log(if (first == null) "no RTL-SDR plugged in; waiting"
-                else "${first.name} (${first.vid}:${first.pid}) has driver ${first.driver ?: "none"}, not WinUSB; waiting for driver setup")
+            log(when {
+                reason == Reason.CHOSEN_STICK_MISSING ->
+                    "the RTL-SDR chosen in Settings (serial $runStick) isn't plugged in; waiting for it"
+                stick == null -> "no RTL-SDR plugged in; waiting"
+                else -> "${stick.name} (${stick.vid}:${stick.pid}) has driver ${stick.driver ?: "none"}, not WinUSB; waiting for driver setup"
+            })
         }
         publish {
             it.copy(
-                state = State.STARTING, reason = reason, stickName = first?.name, stickDriver = first?.driver,
+                state = State.STARTING, reason = reason, stickName = stick?.name, stickDriver = stick?.driver,
+                stickSerial = runStick.takeIf { reason == Reason.CHOSEN_STICK_MISSING },
                 feeding = false, feedState = FeedState.UNKNOWN, source = null, sourceState = FeedState.UNKNOWN,
                 connectedSinceMs = null,
             )
@@ -515,6 +535,7 @@ class FeederEngine(
         val p = readsb ?: return
         if (!p.isAlive) return onReadsbExit(p.exitCode ?: -1)
         if (test == null && runSource == null && !tunerChecked && ticks < TUNER_CHECK_TICKS && checkTuner()) return
+        if (test == null && runSource == null && !stickChecked && ticks < TUNER_CHECK_TICKS) checkStick()
         val visible = uiVisible
 
         val feedState = feedWatcher?.poll() ?: FeedState.UNKNOWN
@@ -567,6 +588,9 @@ class FeederEngine(
                 (s.networkSource()?.let { "the one at ${ReceiverSource.shown(it)}" } ?: "the USB stick"))
         }
         if (test == null && runSource == null && s.gain != runGain) return restartReadsb("gain changed to ${s.gain}")
+        if (test == null && runSource == null && chosenStick(s) != runStick) {
+            return restartReadsb("RTL-SDR changed to " + (chosenStick(s)?.let { "serial $it" } ?: "automatic"))
+        }
         if (test == null && runSource == null && s.biasTee != runBiasTee) {
             return restartReadsb("bias tee turned ${if (s.biasTee) "on" else "off"}")
         }
@@ -600,8 +624,11 @@ class FeederEngine(
             }
         }
         // Was the stick pulled out? Then say so now, and wait for it rather than restarting readsb.
+        // With one chosen in Settings, that one: another stick still plugged in is no substitute.
         val scan = if (network) null else sdrProbe.scan()
-        if (scan != null && scan.sticks.isEmpty()) {
+        val gone = scan?.let { StickChoice.pick(it, runStick, settings?.lastStickSerial) as? StickChoice.Pick.Wait }
+            ?.takeIf { it.reason == Reason.NO_SDR || it.reason == Reason.CHOSEN_STICK_MISSING }
+        if (gone != null) {
             log("the RTL-SDR was unplugged")
             // Its own alert supersedes a crash loop; plugging it back in is a fresh start.
             clearCrashLoop(announce = false)
@@ -609,7 +636,7 @@ class FeederEngine(
                 unpluggedAlerted = true
                 _events.tryEmit(Event.StickUnplugged)
             }
-            return waitForStick(scan)
+            return waitForStick(gone)
         }
         // A crash loop (a failing stick or cable, or another program using the stick): stop and say
         // so, rather than restarting for ever. Start, or the next app start, tries again.
@@ -670,6 +697,20 @@ class FeederEngine(
         if (settings?.feedAlerts != false) _events.tryEmit(Event.UnsupportedTuner(tuner))
         return true
     }
+
+    /**
+     * readsb says which stick it opened ("rtlsdr: using device #0: ... SN 00000001"). Remembered, so
+     * that with a second stick plugged in the feeder keeps to this one ([StickChoice.pick]).
+     */
+    private fun checkStick() {
+        val serial = StickChoice.serialUsed(logSinceStart()) ?: return
+        stickChecked = true
+        publish { it.copy(stickSerial = serial) }
+        if (serial != settings?.lastStickSerial) FeederSettings.update(paths) { it.copy(lastStickSerial = serial) }
+    }
+
+    /** The stick chosen in Settings > Receiver, if it's one that can be picked by its serial; null for automatic. */
+    private fun chosenStick(s: FeederSettings): String? = s.stickSerial?.takeIf(StickChoice::selectable)
 
     /** The stick plugged in has a [tuner] that can't receive 1090 MHz: say so, and look again shortly. readsb isn't started. */
     private fun waitForAnotherStick(tuner: String) {
@@ -842,7 +883,7 @@ class FeederEngine(
             peerCount = s?.peerCount, outlierPercent = s?.outlierPercent, badSyncTimeout = s?.badSyncTimeout,
             requested = s?.requested ?: 0, adsbAircraft = s?.adsbAircraft ?: 0, modesAircraft = s?.modesAircraft ?: 0,
             syncsSent = s?.syncsSent ?: 0, mlatSent = s?.mlatSent ?: 0, bytesSent = s?.bytesSent ?: 0,
-            loopbackBytes = loopbackAtStats, message = s?.message,
+            message = s?.message,
         )
         val prev = st.mlat
         val stateChanged = prev?.readiness != next.readiness || prev.state != next.state ||
@@ -920,18 +961,11 @@ class FeederEngine(
         h.onFeedTick(contributing, st.connectedSinceMs, now)
         mlatClient?.let { c ->
             val s = c.stats
-            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, s.inputBytes, contributing, now)
-        }
-        // readsb rewrites stats.json every 10 s. Note the loopback count when it does, so bytes_out
-        // minus loopback compares the same moment (within a tick).
-        val m = paths.statsJson.lastModified()
-        if (m != statsMtime) {
-            statsMtime = m
-            loopbackAtStats = h.loopbackBytes
+            h.onMlat(c, s.syncsSent, s.mlatSent, s.bytesSent, contributing, now)
         }
         if (ticks % (if (visible) HISTORY_SAMPLE_VISIBLE_TICKS else HISTORY_SAMPLE_HIDDEN_TICKS) == 0) {
             HistorySamples.stats(paths)?.let {
-                h.onStats(it.session, it.messages, it.bytesOut, it.maxDistanceM, loopbackAtStats, contributing, now)
+                h.onStats(it.session, it.messages, it.feedBytes, it.maxDistanceM, contributing, now)
                 latestMessages = it.messages
             }
             val mtime = paths.aircraftJson.lastModified()
