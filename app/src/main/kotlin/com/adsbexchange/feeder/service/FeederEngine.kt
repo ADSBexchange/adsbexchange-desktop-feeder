@@ -723,7 +723,6 @@ class FeederEngine(
         clearCrashLoop(announce = true)
     }
 
-    /** Stops readsb and starts it again at once, for a setting it only reads at start. Not a crash. */
     /**
      * Settings > Sharing: while it's on, other devices on the network can read what the receiver
      * hears, through a [BeastRelay] on the PC's network address. Only while Windows has that network
@@ -746,7 +745,7 @@ class FeederEngine(
         val lan = conditions.lan()
         var state = when {
             lan == null -> Sharing.NO_NETWORK
-            !conditions.privateNetwork() -> Sharing.NOT_PRIVATE
+            !conditions.privateNetwork(lan) -> Sharing.NOT_PRIVATE
             else -> Sharing.ON
         }
         if (relay != null && (state != Sharing.ON || lan != relayLan)) {
@@ -788,6 +787,7 @@ class FeederEngine(
         relayLan = null
     }
 
+    /** Stops readsb and starts it again at once, for a setting it only reads at start. Not a crash. */
     private fun restartReadsb(why: String) {
         log("$why; restarting readsb")
         readsb?.stop()

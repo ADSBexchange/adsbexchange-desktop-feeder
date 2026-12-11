@@ -37,6 +37,8 @@ class BeastRelayTest {
     private lateinit var readsb: ServerSocket
     private val readsbClients = CopyOnWriteArrayList<Socket>()
     private val readsbAccepted = AtomicInteger()
+    /** The stand-in readsb sends as fast as it's read, not a frame at a time. */
+    @Volatile private var flood = false
     /** Bytes the stand-in readsb was sent: must stay 0. */
     private val reachedReadsb = AtomicLong()
     private val log = CopyOnWriteArrayList<String>()
@@ -54,7 +56,10 @@ class BeastRelayTest {
                 thread(isDaemon = true) {
                     runCatching {
                         val out = s.getOutputStream()
-                        while (true) { out.write(frame); out.flush(); Thread.sleep(20) }
+                        val many = ByteArray(64 * 1024) { frame[it % frame.size] }
+                        while (true) {
+                            if (flood) out.write(many) else { out.write(frame); out.flush(); Thread.sleep(20) }
+                        }
                     }
                 }
                 thread(isDaemon = true) {
@@ -75,9 +80,9 @@ class BeastRelayTest {
         readsb.close()
     }
 
-    private fun relay(allowed: ((InetAddress) -> Boolean)? = null): BeastRelay {
-        val r = if (allowed == null) BeastRelay(lan, 0, readsb.localPort, log::add)
-            else BeastRelay(lan, 0, readsb.localPort, log::add, allowed)
+    private fun relay(allowed: ((InetAddress) -> Boolean)? = null, stallMs: Long = 30_000): BeastRelay {
+        val r = if (allowed == null) BeastRelay(lan, 0, readsb.localPort, log::add, stallMs = stallMs)
+            else BeastRelay(lan, 0, readsb.localPort, log::add, allowed, stallMs)
         relays += r
         r.start()
         return r
@@ -153,6 +158,45 @@ class BeastRelayTest {
         assertClosed(device)
         await("it to be forgotten") { relay.clients == 0 }
         assertEquals(0, reachedReadsb.get())
+    }
+
+    /**
+     * A device that stays connected but stops reading: the write to it would wait for ever, and it
+     * would keep one of the places, and its connection to readsb. It's dropped once a write has
+     * waited too long. A device that keeps reading the same flood isn't.
+     */
+    @Test
+    fun aDeviceThatStopsReadingIsDropped() {
+        flood = true
+        val r = relay(stallMs = 2_000)
+        val reading = device(r, from = 3)
+        thread(isDaemon = true) {
+            runCatching {
+                val buffer = ByteArray(64 * 1024)
+                val from = reading.getInputStream()
+                while (from.read(buffer) >= 0) { /* read and thrown away */ }
+            }
+        }
+        // Little room for what it doesn't read, so the relay's write is soon waiting.
+        val stopped = Socket()
+        sockets += stopped
+        stopped.receiveBufferSize = 4096
+        stopped.soTimeout = 5_000
+        stopped.bind(InetSocketAddress(local(4), 0))
+        stopped.connect(InetSocketAddress(lan.address, r.port), 5_000)
+        await("both connected, each with its connection to readsb") { r.clients == 2 && readsbAccepted.get() == 2 }
+
+        await("the device that stopped reading to be dropped", 15_000) { log.any { "dropped 127.0.0.4: it stopped reading" in it } }
+        await("its place to be free") { r.clients == 1 }
+        assertClosed(stopped)
+        // The one that reads is still connected, and still being sent data.
+        Thread.sleep(3_000)
+        assertEquals(1, r.clients)
+        assertFalse(log.toString(), log.any { "127.0.0.3" in it && ("dropped" in it || "disconnected" in it) })
+        assertEquals("no new connection to readsb", 2, readsbAccepted.get())
+        // And the place can be taken again.
+        device(r, from = 5)
+        await("another device connected") { r.clients == 2 }
     }
 
     @Test

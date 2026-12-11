@@ -23,14 +23,19 @@ import kotlin.concurrent.thread
  * network: what devices send is read here and thrown away.
  *
  * Beast has no password, so who may connect is the whole protection:
- * - the engine only runs this while Windows has the network set to Private ([PowerConditions.privateNetwork]);
+ * - the engine only runs this while Windows has the network it listens on set to Private
+ *   ([PowerConditions.privateNetwork]);
  * - it listens on that network's address alone, not on every address the PC has;
  * - a device with an address outside that network ([Lan.contains]) is turned away, whatever the
  *   firewall let through;
  * - the installer's firewall rule opens the port for Private networks and the local subnet only.
  *
+ * A device that stays connected but stops reading would hold its place for good: a write to it
+ * waits for as long as it likes. One that has kept a write waiting [stallMs] is dropped.
+ *
  * @param port where devices connect; 0 picks a free one (tests).
  * @param upstreamPort readsb's Beast output on 127.0.0.1.
+ * @param stallMs how long a device may keep a write waiting (shorter in tests).
  * @throws IOException if [port] can't be had (another program has it).
  */
 class BeastRelay(
@@ -39,6 +44,7 @@ class BeastRelay(
     private val upstreamPort: Int,
     private val log: (String) -> Unit,
     private val allowed: (InetAddress) -> Boolean = lan::contains,
+    private val stallMs: Long = STALL_MS,
 ) : Closeable {
     // nosemgrep: kotlin.lang.security.unencrypted-socket.unencrypted-socket - Beast is a plain-text protocol; see above for who may connect
     private val server = ServerSocket(port, MAX_CLIENTS, lan.address)
@@ -58,6 +64,14 @@ class BeastRelay(
                 // Throws once close() has closed the socket.
                 val client = try { server.accept() } catch (_: IOException) { break }
                 runCatching { admit(client) }.onFailure { runCatching { client.close() } }
+            }
+        }
+        // A write to a device has no time limit of its own: this is it.
+        thread(isDaemon = true, name = "beast-share-watch") {
+            while (!closed) {
+                try { Thread.sleep((stallMs / 4).coerceIn(10, 1_000)) } catch (_: InterruptedException) { break }
+                val now = System.nanoTime()
+                connections.toList().forEach { it.dropIfStalled(now) }
             }
         }
     }
@@ -90,6 +104,16 @@ class BeastRelay(
         // nosemgrep: kotlin.lang.security.unencrypted-socket.unencrypted-socket - loopback, to our own readsb
         private val upstream = Socket()
         private val done = AtomicBoolean()
+        /** When the write to the device that's under way began (System.nanoTime), or [NOT_WRITING]. */
+        @Volatile private var writingSince = NOT_WRITING
+
+        /** The device has kept a write waiting too long: it isn't reading. Closing the socket ends the write. */
+        fun dropIfStalled(nowNs: Long) {
+            val since = writingSince
+            if (since == NOT_WRITING || nowNs - since < stallMs * 1_000_000) return
+            if (!done.get()) log("sharing: dropped ${client.inetAddress.hostAddress}: it stopped reading")
+            close()
+        }
 
         fun start() {
             // readsb to the device.
@@ -103,7 +127,9 @@ class BeastRelay(
                     while (true) {
                         val n = from.read(buffer)
                         if (n < 0) break
+                        writingSince = System.nanoTime()
                         to.write(buffer, 0, n)
+                        writingSince = NOT_WRITING
                     }
                 } catch (_: IOException) {
                     // Either end closed, or readsb isn't up yet: the device connects again.
@@ -158,6 +184,9 @@ class BeastRelay(
         private const val MAX_BYTES_FROM_CLIENT = 1L shl 20
         private const val BUFFER = 16 * 1024
         private const val CONNECT_TIMEOUT_MS = 5_000
+        /** Longer than a busy device or a poor Wi-Fi link holds a write up; far shorter than for ever. */
+        private const val STALL_MS = 30_000L
+        private const val NOT_WRITING = Long.MIN_VALUE
         private val LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
     }
 }

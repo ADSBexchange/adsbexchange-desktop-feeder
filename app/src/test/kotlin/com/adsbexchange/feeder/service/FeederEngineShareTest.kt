@@ -46,7 +46,7 @@ class FeederEngineShareTest {
     private val conditions = object : PowerConditions {
         override fun onBattery() = false
         override fun metered() = false
-        override fun privateNetwork() = isPrivate.get()
+        override fun privateNetwork(lan: Lan) = isPrivate.get()
         override fun lan() = Lan(networkAddress, 8)
     }
 

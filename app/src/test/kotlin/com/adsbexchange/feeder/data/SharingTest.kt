@@ -1,9 +1,10 @@
 package com.adsbexchange.feeder.data
 
 import com.adsbexchange.feeder.service.PowerConditions
-import com.adsbexchange.feeder.service.PowerConditions.ConnectedNetwork
+import com.adsbexchange.feeder.service.PowerConditions.NetworkConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -69,42 +70,55 @@ class SharingTest {
     private val privateNet = PowerConditions.CATEGORY_PRIVATE
     private val domainNet = PowerConditions.CATEGORY_DOMAIN
 
+    private val wifi = "{11111111-2222-3333-4444-555555555555}"
+    private val vpn = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+
     @Test
     fun aPrivateNetworkIsOneWindowsHasSetToPrivate() {
-        assertTrue(PowerConditions.isPrivate(listOf(ConnectedNetwork(privateNet, internet = true))))
+        assertTrue(PowerConditions.isPrivate(listOf(NetworkConnection(wifi, privateNet)), wifi))
         // A new network is Public until the user says otherwise; a domain network is an employer's.
-        assertFalse(PowerConditions.isPrivate(listOf(ConnectedNetwork(publicNet, internet = true))))
-        assertFalse(PowerConditions.isPrivate(listOf(ConnectedNetwork(domainNet, internet = true))))
+        assertFalse(PowerConditions.isPrivate(listOf(NetworkConnection(wifi, publicNet)), wifi))
+        assertFalse(PowerConditions.isPrivate(listOf(NetworkConnection(wifi, domainNet)), wifi))
         // Windows couldn't say, or the PC is on no network.
-        assertFalse(PowerConditions.isPrivate(emptyList()))
+        assertFalse(PowerConditions.isPrivate(emptyList(), wifi))
+        // However the two write the adapter's ID.
+        assertTrue(PowerConditions.isPrivate(listOf(NetworkConnection(vpn.lowercase(), privateNet)), vpn))
     }
 
     @Test
-    fun theNetworkThatReachesTheInternetDecides() {
-        // Public Wi-Fi with a private VPN or virtual adapter beside it: not private.
-        assertFalse(PowerConditions.isPrivate(listOf(
-            ConnectedNetwork(privateNet, internet = false), ConnectedNetwork(publicNet, internet = true))))
-        // Home Wi-Fi with a virtual switch (WSL, Hyper-V) that Windows calls Public: private.
-        assertTrue(PowerConditions.isPrivate(listOf(
-            ConnectedNetwork(publicNet, internet = false), ConnectedNetwork(privateNet, internet = true))))
-        // Two connections to the internet: both must be private.
-        assertFalse(PowerConditions.isPrivate(listOf(
-            ConnectedNetwork(privateNet, internet = true), ConnectedNetwork(publicNet, internet = true))))
-        // No internet at all (a router with the line down): every network must be private.
-        assertTrue(PowerConditions.isPrivate(listOf(ConnectedNetwork(privateNet, internet = false))))
-        assertFalse(PowerConditions.isPrivate(listOf(
-            ConnectedNetwork(privateNet, internet = false), ConnectedNetwork(publicNet, internet = false))))
+    fun theNetworkSharingListensOnDecides() {
+        // The address is a VPN's (a full tunnel takes the default route), which Windows has as
+        // Public, beside home Wi-Fi set to Private: sharing would listen on the VPN. Not private.
+        val both = listOf(NetworkConnection(wifi, privateNet), NetworkConnection(vpn, publicNet))
+        assertFalse(PowerConditions.isPrivate(both, vpn))
+        // The same PC with the address on the Wi-Fi: private, whatever the VPN's network is.
+        assertTrue(PowerConditions.isPrivate(both, wifi))
+        // A virtual switch (WSL, Hyper-V) that Windows calls Public doesn't count against home Wi-Fi.
+        assertTrue(PowerConditions.isPrivate(listOf(NetworkConnection(vpn, publicNet), NetworkConnection(wifi, privateNet)), wifi))
+        // An adapter Windows lists no network for: can't say, so no.
+        assertFalse(PowerConditions.isPrivate(listOf(NetworkConnection(wifi, privateNet)), vpn))
+        // An adapter on two networks at once: both must be private.
+        assertFalse(PowerConditions.isPrivate(listOf(NetworkConnection(wifi, privateNet), NetworkConnection(wifi, publicNet)), wifi))
     }
 
     @Test
     fun windowsAnswersAboutItsNetworksWithoutFailing() {
         // Whatever this PC is on: the calls into Windows' Network List Manager come back with
         // categories it defines, or with "can't say"; and the address found is a private-range one.
-        PowerConditions.Windows.connectedNetworks()?.forEach { n ->
-            assertTrue("category ${n.category}", n.category in listOf(publicNet, privateNet, domainNet))
+        val connections = PowerConditions.Windows.networkConnections()
+        connections?.forEach { c ->
+            assertTrue("category ${c.category}", c.category in listOf(publicNet, privateNet, domainNet))
+            assertTrue("adapter ${c.adapter}", Regex("\\{[0-9A-Fa-f-]{36}\\}").matches(c.adapter))
         }
-        PowerConditions.Windows.privateNetwork()
         Lan.find()?.let { found ->
+            // The adapter with that address is one Windows lists a network connection for, and the
+            // answer about it is that connection's.
+            val adapter = PowerConditions.Windows.adapterOf(found.address)
+            assertNotNull("adapter of the network address", adapter)
+            if (connections != null) {
+                assertTrue("$adapter among the connections", connections.any { it.adapter.equals(adapter, ignoreCase = true) })
+                assertEquals(PowerConditions.isPrivate(connections, adapter!!), PowerConditions.Windows.privateNetwork(found))
+            }
             assertTrue(found.toString(), found.address.isSiteLocalAddress)
             assertTrue(found.toString(), found.prefixLength in 8..32)
             assertTrue(found.toString(), found.contains(found.address))

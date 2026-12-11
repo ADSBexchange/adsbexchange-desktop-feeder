@@ -40,7 +40,7 @@ data class Lan(val address: Inet4Address, val prefixLength: Int) {
     fun contains(peer: InetAddress): Boolean {
         if (peer !is Inet4Address || prefixLength !in 1..32) return false
         val mask = -1 shl (32 - prefixLength)
-        return bits(peer) and mask == bits(address) and mask
+        return (bits(peer) and mask) == (bits(address) and mask)
     }
 
     companion object {
