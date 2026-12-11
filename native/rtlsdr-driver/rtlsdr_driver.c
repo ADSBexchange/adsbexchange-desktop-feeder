@@ -33,8 +33,11 @@
 #include <windows.h>
 #include <cfgmgr32.h>
 #include <shlobj.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <winioctl.h>
+#include <usbioctl.h>
 
 #include "libwdi.h"
 
@@ -106,29 +109,140 @@ static int has_winusb(const struct wdi_device_info *d)
 	return d->driver != NULL && _stricmp(d->driver, "WinUSB") == 0;
 }
 
+/* GUID_DEVINTERFACE_USB_HUB (usbiodef.h): the interface every USB hub, root hubs included, answers on. */
+static const GUID USB_HUB_INTERFACE = { 0xf18a0e88, 0xc30c, 0x11d0, { 0x88, 0x15, 0x00, 0xa0, 0xc9, 0x06, 0xbe, 0xd8 } };
+
 /*
- * The stick's USB serial number, as Windows has it: the last part of the stick's device instance
- * ID ("USB\VID_0BDA&PID_2838\00000001"). For a composite stick, d is its interface 0
- * ("USB\VID_0BDA&PID_2838&MI_00\..."), and the stick is that interface's parent. A stick without a
- * serial number gets an ID Windows makes up from where it's plugged in, with a '&' in it: that
- * isn't one. Read this way it needs no access to the stick, so it's there for a stick another
- * program has open (readsb, while feeding) and for one without a driver.
- * Returns 1 and the serial in out, or 0 if the stick has none.
+ * One string descriptor of the device on a hub's port, asked of the hub (which asks the device).
+ * desc gets the whole descriptor (at most 255 bytes: its length, its type, then UTF-16).
+ * Returns the descriptor's length, or 0.
+ */
+static int hub_string_descriptor(HANDLE hub, ULONG port, UCHAR index, USHORT language, UCHAR *desc)
+{
+	const size_t header = offsetof(USB_DESCRIPTOR_REQUEST, Data);
+	UCHAR buffer[offsetof(USB_DESCRIPTOR_REQUEST, Data) + 255];
+	USB_DESCRIPTOR_REQUEST *request = (USB_DESCRIPTOR_REQUEST *)buffer;
+	DWORD got = 0;
+
+	memset(buffer, 0, sizeof(buffer));
+	request->ConnectionIndex = port;
+	request->SetupPacket.wValue = (USHORT)((USB_STRING_DESCRIPTOR_TYPE << 8) | index);
+	request->SetupPacket.wIndex = language;
+	request->SetupPacket.wLength = 255;
+	if (!DeviceIoControl(hub, IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, buffer, sizeof(buffer),
+			buffer, sizeof(buffer), &got, NULL) || got < header + 2)
+		return 0;
+	const UCHAR *d = buffer + header;
+	if (d[1] != USB_STRING_DESCRIPTOR_TYPE || d[0] < 2 || d[0] > got - header)
+		return 0;
+	memcpy(desc, d, d[0]);
+	return d[0];
+}
+
+/*
+ * The serial number the stick itself gives (its USB device descriptor's iSerialNumber string),
+ * asked of the hub it's plugged into, as USBView does. That needs no access to the stick and no
+ * admin rights, so it works for a stick another program has open (readsb, while feeding) and for
+ * one without a driver. stick is the USB device's own node: for a composite stick, the parent of
+ * its interfaces.
+ * Returns 1 and the serial in out; 0 if the stick has no serial number; -1 if it couldn't be asked.
+ */
+static int usb_serial(DEVINST stick, unsigned short vid, unsigned short pid, char *out, size_t size)
+{
+	DEVINST hub;
+	char hub_id[MAX_DEVICE_ID_LEN + 1];
+	char paths[2048]; /* the hub's device interface paths, one after the other; the first is used */
+	DWORD port = 0;
+	ULONG length = sizeof(port);
+
+	/* For a USB device, Windows' "address" is the number of the hub port it's on. */
+	if (CM_Get_DevNode_Registry_PropertyA(stick, CM_DRP_ADDRESS, NULL, &port, &length, 0) != CR_SUCCESS || port == 0)
+		return -1;
+	if (CM_Get_Parent(&hub, stick, 0) != CR_SUCCESS || CM_Get_Device_IDA(hub, hub_id, sizeof(hub_id), 0) != CR_SUCCESS)
+		return -1;
+	hub_id[sizeof(hub_id) - 1] = '\0';
+	memset(paths, 0, sizeof(paths));
+	if (CM_Get_Device_Interface_ListA((LPGUID)&USB_HUB_INTERFACE, hub_id, paths, sizeof(paths) - 2,
+			CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || paths[0] == '\0')
+		return -1;
+	HANDLE h = CreateFileA(paths, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+
+	int result = -1;
+	/* Room for the pipes of a stick that's streaming; only the device descriptor is used. */
+	UCHAR buffer[sizeof(USB_NODE_CONNECTION_INFORMATION_EX) + 32 * sizeof(USB_PIPE_INFO)];
+	USB_NODE_CONNECTION_INFORMATION_EX *info = (USB_NODE_CONNECTION_INFORMATION_EX *)buffer;
+	DWORD got = 0;
+	memset(buffer, 0, sizeof(buffer));
+	info->ConnectionIndex = port;
+	if (DeviceIoControl(h, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, buffer, sizeof(buffer),
+			buffer, sizeof(buffer), &got, NULL)
+			&& got >= offsetof(USB_NODE_CONNECTION_INFORMATION_EX, PipeList)
+			/* The port really is this stick's: something else may have been plugged in since. */
+			&& info->DeviceDescriptor.idVendor == vid && info->DeviceDescriptor.idProduct == pid) {
+		UCHAR index = info->DeviceDescriptor.iSerialNumber;
+		if (index == 0) {
+			result = 0;
+		} else {
+			UCHAR desc[255];
+			/* String 0 lists the languages the stick has its strings in: the first, or else US English. */
+			USHORT language = 0x0409;
+			if (hub_string_descriptor(h, port, 0, 0, desc) >= 4)
+				language = (USHORT)(desc[2] | (desc[3] << 8));
+			int n = hub_string_descriptor(h, port, index, language, desc);
+			if (n >= 2) {
+				WCHAR wide[127];
+				int chars = (n - 2) / 2;
+				memcpy(wide, desc + 2, (size_t)chars * 2);
+				int bytes = chars == 0 ? 0 : WideCharToMultiByte(CP_UTF8, 0, wide, chars, out, (int)size - 1, NULL, NULL);
+				if (chars == 0) {
+					result = 0;
+				} else if (bytes > 0) {
+					out[bytes] = '\0';
+					/* Some sticks pad the string with NULs. */
+					result = out[0] != '\0' ? 1 : 0;
+				}
+			}
+		}
+	}
+	CloseHandle(h);
+	return result;
+}
+
+/*
+ * The stick's USB serial number. Returns 1 and the serial in out, or 0 if the stick has none.
+ *
+ * Asked of the stick, through its hub (usb_serial). Only if that can't be done, what Windows goes
+ * by instead: the last part of the stick's device instance ID ("USB\VID_0BDA&PID_2838\00000001").
+ * That's the serial number too, with two exceptions, which is why it's second choice. A stick
+ * without a serial number gets an ID Windows makes up from where it's plugged in, with a '&' in
+ * it: that isn't one. And so may the second of two sticks with the same serial number, since
+ * Windows needs the IDs to differ: such a pair would look like one stick with the serial and one
+ * without, when what the app needs to know is that they share it.
+ *
+ * For a composite stick, d is its interface 0 ("USB\VID_0BDA&PID_2838&MI_00\..."), and the stick
+ * is that interface's parent.
  */
 static int device_serial(const struct wdi_device_info *d, char *out, size_t size)
 {
 	char id[MAX_DEVICE_ID_LEN + 1];
+	DEVINST stick;
 	if (d->device_id == NULL || strlen(d->device_id) >= sizeof(id))
 		return 0;
 	strcpy(id, d->device_id);
+	int located = CM_Locate_DevNodeA(&stick, id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
 	if (d->is_composite) {
-		DEVINST interface0, stick;
-		if (CM_Locate_DevNodeA(&interface0, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS
-				|| CM_Get_Parent(&stick, interface0, 0) != CR_SUCCESS
+		DEVINST interface0 = stick;
+		if (!located || CM_Get_Parent(&stick, interface0, 0) != CR_SUCCESS
 				|| CM_Get_Device_IDA(stick, id, sizeof(id), 0) != CR_SUCCESS)
 			return 0;
 		id[sizeof(id) - 1] = '\0';
 	}
+	int asked = located ? usb_serial(stick, d->vid, d->pid, out, size) : -1;
+	if (asked >= 0)
+		return asked;
+	fprintf(stderr, "serial: couldn't ask %s for its serial number through its hub; going by Windows' ID for it\n", id);
 	const char *serial = strrchr(id, '\\');
 	if (serial == NULL || serial[1] == '\0' || strchr(serial + 1, '&') != NULL || strlen(serial + 1) >= size)
 		return 0;
@@ -151,8 +265,8 @@ static void print_json_string(FILE *f, const char *s)
 	fputc('"', f);
 }
 
-/* Longer than any serial number a stick has (a USB string is at most 126 characters). */
-#define SERIAL_MAX 128
+/* Longer than any serial number a stick has (a USB string is at most 126 characters, three bytes each at most). */
+#define SERIAL_MAX 384
 
 static void print_device(FILE *f, const struct wdi_device_info *d)
 {
@@ -307,7 +421,7 @@ static int cmd_install(const char *staging, const char *only)
 		if (!is_rtlsdr_interface(d))
 			continue;
 		if (only != NULL) {
-			/* Windows doesn't keep the case of a serial number in the instance ID. */
+			/* Whatever the case: the app may have it from Windows' ID for the stick, which doesn't keep it. */
 			char serial[SERIAL_MAX];
 			if (!device_serial(d, serial, sizeof(serial)) || _stricmp(serial, only) != 0)
 				continue;

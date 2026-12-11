@@ -79,6 +79,7 @@ import java.awt.datatransfer.StringSelection
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 // ---- Status --------------------------------------------------------------------------------
@@ -440,7 +441,8 @@ fun SettingsScreen(
     var stick by remember { mutableStateOf(savedForm.stick) }
     // The sticks plugged in, for Receiver's chooser: looked up again every few seconds, as they come and go.
     val sticks by produceState(emptyList<SdrStick>(), sdrProbe) {
-        while (sdrProbe != null) {
+        // Until Settings is left, which cancels this.
+        while (sdrProbe != null && isActive) {
             withContext(Dispatchers.IO) { sdrProbe.scan() }?.let { value = it.sticks }
             delay(5_000)
         }

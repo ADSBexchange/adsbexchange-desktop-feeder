@@ -23,8 +23,10 @@ data class SdrStick(
     val driver: String?,
     val winusb: Boolean,
     /**
-     * The stick's USB serial number as Windows has it (not always in the stick's own upper and
-     * lower case), or null if it has none. How two sticks are told apart; see [StickChoice].
+     * The stick's USB serial number, or null if it has none. How two sticks are told apart; see
+     * [StickChoice]. The helper asks the stick for it through its hub, so two sticks with the same
+     * one both show it. If that fails it's what Windows goes by, not always in the stick's own
+     * upper and lower case.
      */
     val serial: String? = null,
 )
