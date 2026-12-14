@@ -170,7 +170,7 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
                                 historyRefresh++
                             },
                         )
-                        Page.SETTINGS -> SettingsScreen(paths, updates, onAppearance = { appearance = it })
+                        Page.SETTINGS -> SettingsScreen(paths, updates, status, onAppearance = { appearance = it })
                     }
                 }
             }

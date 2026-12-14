@@ -60,10 +60,21 @@ ADS-B Exchange gets its aircraft twice, and two MLAT stations at one spot can up
 
 **Using another program on the same PC?** A viewer such as PlanePlotter or Virtual Radar Server can
 read what the feeder receives while it feeds: connect it to `127.0.0.1`, port 30005 (Beast format).
-The port only answers on this PC, so use `127.0.0.1` and not the PC's network address; other
-devices on your network can't connect. If another program already has port 30005 when the feeder
-starts, the feeder uses a different port and names it in `readsb.log`. Only one program can use
-the stick itself, so start the other program as a reader, not on the stick.
+That port only answers on this PC, so use `127.0.0.1` and not the PC's network address. If another
+program already has port 30005 when the feeder starts, the feeder uses a different port and names
+it in `readsb.log` and under Settings > Sharing. Only one program can use the stick itself, so
+start the other program as a reader, not on the stick.
+
+**Using a program on another PC?** Other devices can't connect unless you turn on **Settings >
+Sharing > Let other devices on my network read it too**, which is off as installed. With it on,
+connect the other program to the address Settings then shows, port 30005 (Beast format). Beast has
+no password, so any device on your network can then read the aircraft messages your receiver
+hears; see [Privacy](#privacy). It's shared only while Windows has your network set to Private.
+Windows sets every network to Public until it's told otherwise, so on your own network you may
+need to change that first: Windows Settings > Network & internet, your Wi-Fi's or Ethernet's
+properties, Network profile type. Away from home, on a network Windows has as Public, sharing
+stops by itself. The installer adds the Windows Firewall rule this needs; with another firewall
+product, allow TCP port 30005 to the feeder from your own network there.
 
 Uninstalling (Settings > Apps) removes the app and its shortcuts. Your settings and history stay
 in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
@@ -84,6 +95,12 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 - The app checks GitHub for a newer release twice a day (Settings > About can turn that off).
   Apart from that, the feed, MLAT, the stats and a receiver on the network you choose to read, it
   makes no connections of its own.
+- **Nothing on your network can connect to the feeder**, unless you turn on Settings > Sharing.
+  Then any device on your network can read the aircraft messages the receiver hears, as they
+  arrive: the Beast format has no password. The messages don't include the receiver's position,
+  the feeder ID or any setting, but someone who reads them for a while could work out roughly
+  where the receiver is, from which aircraft it hears and how strongly. The Status screen says
+  while it's shared, and how many devices are connected.
 
 ## How it works
 
@@ -107,8 +124,9 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 | readsb as a child process: stdin pipe for a clean stop, a kill-on-close job so it can't outlive the app | `service/ReadsbProcess.kt` |
 | The MLAT client (a Kotlin port of mlat-client) | `mlat/` |
 | Stats uploads, as ADS-B Exchange's stats package sends them | `service/StatsUploader.kt` |
+| Sharing with the network (Settings > Sharing): a one-way copy of readsb's Beast output on the PC's network address | `service/BeastRelay.kt` |
 | Finding sticks and installing WinUSB | `service/SdrDriver.kt`, `native/rtlsdr-driver/` |
-| Windows calls through JNA: connection owners, job object, keep awake, power and metered status | `service/Win32.kt`, `service/PowerConditions.kt` |
+| Windows calls through JNA: connection owners, job object, keep awake, power and metered status, whether the network is private | `service/Win32.kt`, `service/PowerConditions.kt` |
 | Checking GitHub for a newer release | `service/UpdateChecker.kt` |
 | Settings, paths and lifetime history | `data/` |
 | Screens | `ui/` |
@@ -227,6 +245,15 @@ tools\build-native.ps1          # -> native\build\readsb.exe and rtlsdr-driver.e
   image by digest, WiX by SHA-256.
 - `tools/security-scan.ps1` runs gitleaks, osv-scanner, semgrep and syft in containers, and writes
   `security/scan-summary.md` and a CycloneDX SBOM (`security/sbom.cdx.json`).
+- The app listens on the network only while Settings > Sharing is on (off as installed), and
+  readsb never does: it's bound to 127.0.0.1. While sharing is on, the app itself listens on the
+  PC's network address and copies readsb's Beast output to each device that connects; what a
+  device sends is discarded and never reaches readsb. Who may connect is limited four ways: only
+  while Windows has the network set to Private (checked every 10 seconds; sharing stops when it
+  isn't), only on that network's address, only from addresses on its subnet, and at most 8 devices.
+  The installer adds one Windows Firewall rule for it: TCP port 30005, to the app alone, on
+  Private networks, from the local subnet. With sharing off the rule lets nothing in, as nothing
+  listens.
 - To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Licensing
