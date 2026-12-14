@@ -43,6 +43,7 @@ import com.adsbexchange.feeder.resources.Res
 import com.adsbexchange.feeder.resources.icon
 import com.adsbexchange.feeder.service.FeederEngine
 import com.adsbexchange.feeder.service.ResourceMonitor
+import com.adsbexchange.feeder.service.SdrDriver
 import com.adsbexchange.feeder.service.StatsUploader
 import com.adsbexchange.feeder.service.UpdateChecker
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +63,8 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
     var feed by remember { mutableStateOf(FeedStats()) }
     var history by remember { mutableStateOf<History?>(null) }
     var page by remember { mutableStateOf(Page.STATUS) }
+    // For Settings > Receiver's list of sticks; the engine has its own.
+    val sdrProbe = remember { SdrDriver.HelperProbe(SdrDriver.findExecutable()) }
     var usage by remember { mutableStateOf<ResourceMonitor.Usage?>(null) }
     // The radar's trails. FeederApp is only composed while the window is shown, so they start afresh
     // each time it opens rather than jumping across the gap (the phone clears them after 15 s hidden).
@@ -170,7 +173,7 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
                                 historyRefresh++
                             },
                         )
-                        Page.SETTINGS -> SettingsScreen(paths, updates, onAppearance = { appearance = it })
+                        Page.SETTINGS -> SettingsScreen(paths, updates, status, onAppearance = { appearance = it }, sdrProbe = sdrProbe)
                     }
                 }
             }

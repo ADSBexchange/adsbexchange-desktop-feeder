@@ -90,6 +90,13 @@ data class FeederSettings(
     val location: StationLocation?,
     val gain: String = "auto",
     /**
+     * The serial number of the RTL-SDR to use, chosen in Settings > Receiver when more than one is
+     * plugged in; null for automatic. See [com.adsbexchange.feeder.service.StickChoice].
+     */
+    val stickSerial: String? = null,
+    /** The serial number of the stick readsb opened last, which automatic keeps to; not a setting. */
+    val lastStickSerial: String? = null,
+    /**
      * Power an amplifier (LNA) at the antenna through the cable: readsb's --enable-biastee, about
      * 4.5 V on the antenna socket. Off by default; readsb reads it only when it starts.
      */
@@ -98,6 +105,11 @@ data class FeederSettings(
     val source: ReceiverSource = ReceiverSource.USB,
     val networkHost: String = "",
     val networkPort: Int = ReceiverSource.DEFAULT_PORT,
+    /**
+     * Let other devices on the network read what the receiver hears, on port [SHARE_PORT]; see
+     * [Sharing]. Off to start with: nothing then listens on the network.
+     */
+    val shareOnNetwork: Boolean = false,
     val feedAdsbx: Boolean = true,
     /** Start feeding when the app starts. */
     val autoStart: Boolean = true,
@@ -171,10 +183,12 @@ data class FeederSettings(
      *   of the SDR.
      * @param network read another receiver's Beast output from "host,port" instead of the SDR
      *   ([networkSource]).
+     * @param device the serial number of the RTL-SDR to open, when more than one is plugged in;
+     *   null lets readsb take the first.
      */
     fun readsbArgs(
         paths: FeederPaths, gpsdPort: Int, feedTo: String?, beastPort: Int = DEFAULT_BEAST_PORT, inputFile: File? = null,
-        network: String? = null,
+        network: String? = null, device: String? = null,
     ): List<String> = buildList {
         if (inputFile != null) {
             add("--device-type"); add("ifile")
@@ -189,6 +203,8 @@ data class FeederSettings(
             add("--net-connector"); add("$network,beast_in")
         } else {
             add("--device-type"); add("rtlsdr")
+            // One argument, so a serial number starting with "-" isn't read as an option.
+            if (device != null) add("--device=$device")
             add("--gain"); add(gain.ifBlank { "auto" })
             // Powers an amplifier at the antenna through the cable, on sticks whose bias tee is
             // switched in software (the RTL-SDR Blog V3 and V4, say). Off unless asked for: DC on
@@ -207,7 +223,8 @@ data class FeederSettings(
         add("--write-json-every"); add("1")
         add("--json-location-accuracy"); add("2")
         add("--net")
-        // Only expose ports on loopback.
+        // Only expose ports on loopback. Sharing with the network (shareOnNetwork) doesn't change
+        // that: the app copies the Beast output out itself; see BeastRelay.
         add("--net-bind-address"); add("127.0.0.1")
         add("--net-bo-port"); add("$beastPort")
         add("--net-ro-port"); add("0")
@@ -239,7 +256,9 @@ data class FeederSettings(
         .put("uuid", uuid).put("name", name)
         .put("location", location?.toJson() ?: JSONObject.NULL)
         .put("gain", gain).put("biasTee", biasTee).put("feedAdsbx", feedAdsbx)
+        .put("stickSerial", stickSerial ?: JSONObject.NULL).put("lastStickSerial", lastStickSerial ?: JSONObject.NULL)
         .put("source", source.key).put("networkHost", networkHost).put("networkPort", networkPort)
+        .put("shareOnNetwork", shareOnNetwork)
         .put("autoStart", autoStart).put("startWithWindows", startWithWindows).put("userStopped", userStopped)
         .put("feedAlerts", feedAlerts)
         .put("feedOnBattery", feedOnBattery).put("statsOnMetered", statsOnMetered)
@@ -276,6 +295,13 @@ data class FeederSettings(
         )
         /** The usual Beast output port; another one is used if something else on the PC has it. */
         const val DEFAULT_BEAST_PORT = 30005
+
+        /**
+         * Where other devices connect while [shareOnNetwork] is on: the Beast port they expect.
+         * On the PC's network address, so it doesn't clash with readsb's on 127.0.0.1. The
+         * installer's firewall rule (installer/Product.wxs) opens this port and no other.
+         */
+        const val SHARE_PORT = 30005
 
         /**
          * Ends every feeder UUID this app creates ("ADSB desk", in hex), so ADS-B Exchange can count
@@ -340,10 +366,13 @@ data class FeederSettings(
                 name = o.optString("name"),
                 location = StationLocation.fromJson(o.optJSONObject("location")),
                 gain = o.optString("gain", "auto").ifBlank { "auto" },
+                stickSerial = o.optStringOrNull("stickSerial")?.trim()?.takeIf { it.isNotEmpty() },
+                lastStickSerial = o.optStringOrNull("lastStickSerial")?.trim()?.takeIf { it.isNotEmpty() },
                 biasTee = o.optBoolean("biasTee", false),
                 source = ReceiverSource.ofKey(o.optString("source")),
                 networkHost = o.optString("networkHost").trim(),
                 networkPort = o.optInt("networkPort", ReceiverSource.DEFAULT_PORT),
+                shareOnNetwork = o.optBoolean("shareOnNetwork", false),
                 feedAdsbx = o.optBoolean("feedAdsbx", true),
                 autoStart = o.optBoolean("autoStart", true),
                 feedAlerts = o.optBoolean("feedAlerts", true),

@@ -187,4 +187,4 @@ add_executable(rtlsdr-driver
     ${CMAKE_CURRENT_SOURCE_DIR}/rtlsdr-driver/rtlsdr-driver.rc)
 target_compile_options(rtlsdr-driver PRIVATE -Wall -Wextra)
 # Elevated too: System32-only static imports (LOAD_LIBRARY_SEARCH_SYSTEM32).
-target_link_libraries(rtlsdr-driver PRIVATE wdi -static -Wl,--dependent-load-flag=0x800)
+target_link_libraries(rtlsdr-driver PRIVATE wdi cfgmgr32 -static -Wl,--dependent-load-flag=0x800)
