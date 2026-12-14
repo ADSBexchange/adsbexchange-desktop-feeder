@@ -99,11 +99,13 @@ compose.resources {
 // - C1 compiler only: the app is mostly idle, so C2's extra speed isn't worth its memory.
 // - Software rendering for the window: about 50 MB less than Direct3D for a mostly still status
 //   window, at much the same CPU, and no dependence on the PC's graphics driver.
+// - Base64 in plain Java rather than the JVM's assembly routines: the app decodes next to none,
+//   so there is no speed to give up.
 // Also used by runPreview, so the preview measures what ships. (0.5.6; see the "Desktop resources"
 // card on Status.)
 val appJvmArgs = listOf(
     "-XX:+UseSerialGC", "-Xms32m", "-Xmx256m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=30",
-    "-XX:TieredStopAtLevel=1", "-Dskiko.renderApi=SOFTWARE",
+    "-XX:TieredStopAtLevel=1", "-XX:-UseBASE64Intrinsics", "-Dskiko.renderApi=SOFTWARE",
 )
 
 compose.desktop {
@@ -278,7 +280,7 @@ val compileInstaller = tasks.register<Exec>("compileInstaller") {
     inputs.file(wixWork.map { it.file("AppFiles.wxs") })
     outputs.dir(wixWork.map { it.dir("obj") })
     executable = wixDir.get().file("candle.exe").asFile.absolutePath
-    args("-nologo", "-arch", "x64", "-ext", "WixUIExtension", "-ext", "WixUtilExtension",
+    args("-nologo", "-arch", "x64", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-ext", "WixFirewallExtension",
         "-dVersion=$appVersion",
         "-dAppDir=${appImage.get().asFile.absolutePath}",
         "-dArt=${installerSrc.dir("art").asFile.absolutePath}",
@@ -306,7 +308,7 @@ val linkInstaller = tasks.register<Exec>("linkInstaller") {
     // Per machine since 0.5.16. ICE38/43/57 judge the shortcut components as if the Start menu and
     // desktop folders were the user's, but in a per-machine install (ALLUSERS=1) they're the
     // all-users ones, keyed under HKLM: a known false positive for per-machine shortcuts.
-    args("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-cultures:en-us",
+    args("-nologo", "-ext", "WixUIExtension", "-ext", "WixUtilExtension", "-ext", "WixFirewallExtension", "-cultures:en-us",
         "-sice:ICE38", "-sice:ICE43", "-sice:ICE57", "-spdb",
         wixWork.get().file("obj/Product.wixobj").asFile.absolutePath,
         wixWork.get().file("obj/AppFiles.wixobj").asFile.absolutePath,

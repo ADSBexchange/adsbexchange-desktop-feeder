@@ -39,6 +39,8 @@ data class FeederStatus(
     val sourceState: FeedState = FeedState.UNKNOWN,
     /** Why connecting to [source] failed, while [sourceState] is DISCONNECTED; null if readsb didn't say. */
     val sourceFailure: ConnectFailure? = null,
+    /** Sharing what the receiver hears with the network, in this run; null with the setting off. */
+    val share: ShareStatus? = null,
     /** Loopback port of readsb's Beast output in this run. */
     val beastPort: Int? = null,
     /** The RTL-SDR stick found, by librtlsdr's name ("Generic RTL2832U OEM"); null if none or unknown. */

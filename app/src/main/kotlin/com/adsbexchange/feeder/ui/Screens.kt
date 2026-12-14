@@ -60,6 +60,8 @@ import com.adsbexchange.feeder.data.MlatReadiness
 import com.adsbexchange.feeder.data.ReceiverSource
 import com.adsbexchange.feeder.data.ReceiverStatus
 import com.adsbexchange.feeder.data.RestartBudget
+import com.adsbexchange.feeder.data.ShareStatus
+import com.adsbexchange.feeder.data.Sharing
 import com.adsbexchange.feeder.data.StationLocation
 import com.adsbexchange.feeder.data.Tuners
 import com.adsbexchange.feeder.data.TypedNumber
@@ -143,6 +145,13 @@ fun StatusScreen(
             SectionCard(null) {
                 WarningRow("This RTL-SDR's tuner, the $t, barely reaches 1090 MHz, the frequency aircraft transmit " +
                     "on, so it hears far fewer aircraft than it could. ${Tuners.ADVICE}")
+            }
+        }
+        // On the first screen while it lasts: what's shared with the network shouldn't take finding.
+        status.share?.takeIf { it.state == Sharing.ON }?.let { share ->
+            SectionCard(null) {
+                Text("Shared with your network at ${share.address}, port ${share.port}: ${devicesConnected(share.clients)}. " +
+                    "Turn it off under Settings, Sharing.", color = Brand.TextSecondary)
             }
         }
         if (settings.location == null) {
@@ -368,6 +377,7 @@ private data class SettingsForm(
     val feedAlerts: Boolean, val feedOnBattery: Boolean, val statsOnMetered: Boolean, val gain: String,
     val biasTee: Boolean, val appearance: Appearance, val source: ReceiverSource, val host: String, val port: String,
     val stick: String?,
+    val share: Boolean,
 ) {
     companion object {
         fun of(s: FeederSettings): SettingsForm {
@@ -380,6 +390,7 @@ private data class SettingsForm(
                 statsOnMetered = s.statsOnMetered, gain = s.gain, biasTee = s.biasTee, appearance = s.appearance,
                 source = s.source, host = s.networkHost, port = s.networkPort.toString(),
                 stick = s.stickSerial,
+                share = s.shareOnNetwork,
             )
         }
     }
@@ -447,6 +458,7 @@ fun SettingsScreen(
             delay(5_000)
         }
     }
+    var share by remember { mutableStateOf(savedForm.share) }
     var note by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var showLicenses by remember { mutableStateOf(false) }
@@ -458,10 +470,10 @@ fun SettingsScreen(
         feed = f.feed; mlat = f.mlat; privacy = f.privacy; startWithWindows = f.startWithWindows
         feedAlerts = f.feedAlerts; feedOnBattery = f.feedOnBattery; statsOnMetered = f.statsOnMetered
         gain = f.gain; biasTee = f.biasTee; appearance = f.appearance; source = f.source; host = f.host; port = f.port
-        stick = f.stick
+        stick = f.stick; share = f.share
     }
     val unsaved = SettingsForm(lat, lon, alt, altUnit, confirmed, name, feed, mlat, privacy, startWithWindows,
-        feedAlerts, feedOnBattery, statsOnMetered, gain, biasTee, appearance, source, host, port, stick) != savedForm
+        feedAlerts, feedOnBattery, statsOnMetered, gain, biasTee, appearance, source, host, port, stick, share) != savedForm
 
     fun save() {
         // "1,177" is 1177, not 1.177: TypedNumber reads thousands separators, and "3862 ft" is feet.
@@ -501,6 +513,7 @@ fun SettingsScreen(
                 networkHost = if (network) h else it.networkHost,
                 networkPort = if (network) networkPort!! else it.networkPort,
                 stickSerial = stick,
+                shareOnNetwork = share,
             )
         }
         Autostart.apply(startWithWindows)
@@ -514,6 +527,8 @@ fun SettingsScreen(
             gain != before.gain && biasTee != before.biasTee -> "Saved. The receiver is restarting with the new gain and bias tee."
             gain != before.gain -> "Saved. The receiver is restarting with the new gain."
             biasTee != before.biasTee -> "Saved. The receiver is restarting with the bias tee ${if (biasTee) "on" else "off"}."
+            share != before.shareOnNetwork -> if (share) "Saved. Sharing with your network is on; Sharing, above, says where to connect."
+                else "Saved. Sharing with your network is off."
             after.mlatReadiness() == MlatReadiness.READY && before.mlatReadiness() != MlatReadiness.READY ->
                 "Saved. MLAT is starting."
             else -> "Saved. Feeding on/off applies the next time feeding starts."
@@ -577,6 +592,9 @@ fun SettingsScreen(
                     if (sticks.size > 1 || stick != null) StickSelect(stick, sticks, inUse = status?.stickSerial) { stick = it }
                     StickFields(gain, biasTee, { gain = it }, { biasTee = it })
                 }
+            }
+            SectionCard("Sharing") {
+                SharingFields(share, saved = savedForm.share, status = status) { share = it }
             }
             SectionCard("Feeding") {
                 Toggle("Feed ADS-B Exchange", feed) { feed = it }
@@ -732,6 +750,51 @@ private fun NetworkSourceFields(host: String, port: String, onHost: (String) -> 
         "aircraft twice, and with MLAT on, two stations at the same spot can upset MLAT for feeders nearby. The " +
         "receiver position above must be that receiver's antenna's. Saving a change restarts the receiver.",
         color = Brand.Warn, fontSize = 13.sp)
+}
+
+/**
+ * Settings > Sharing: other programs reading what the receiver hears. On this PC they always can
+ * (readsb's Beast output on 127.0.0.1); from other devices only with the switch on, which is off as
+ * installed. See [Sharing] for what limits it.
+ *
+ * @param saved the switch as saved: what the engine acts on, and so what the status line is about.
+ */
+@Composable
+private fun SharingFields(share: Boolean, saved: Boolean, status: FeederStatus?, onShare: (Boolean) -> Unit) {
+    val localPort = status?.beastPort ?: FeederSettings.DEFAULT_BEAST_PORT
+    Text("Other programs on this PC can read what the receiver hears, in Beast format, from 127.0.0.1, port " +
+        "$localPort. Nothing outside this PC can, unless you turn this on.", color = Brand.TextSecondary, fontSize = 13.sp)
+    Toggle("Let other devices on my network read it too", share, onShare)
+    Text("For a tracking or logging program on another PC. Beast has no password: while this is on, any device on " +
+        "your network can read the aircraft messages this receiver hears. They don't include your position, but " +
+        "someone reading them could work out roughly where the receiver is. It's shared only while Windows has " +
+        "your network set to Private, only with devices on that network, and one way: nothing they send is used.",
+        color = if (share) Brand.Warn else Brand.TextSecondary, fontSize = 13.sp)
+    if (saved && share) {
+        val running = status?.state == State.RUNNING
+        Text(sharingLine(status?.share, running), fontSize = 13.sp,
+            color = if (status?.share?.state == Sharing.ON) Brand.Green else Brand.TextSecondary)
+    }
+}
+
+/** Settings > Sharing's status line, while the switch is on: where to connect, or why it isn't shared. */
+internal fun sharingLine(share: ShareStatus?, running: Boolean): String = when (share?.state) {
+    null -> if (running) "Starting…" else "Sharing starts when the receiver is running."
+    Sharing.ON -> "Sharing: connect the other device to ${share.address}, port ${share.port}. " +
+        "${devicesConnected(share.clients).replaceFirstChar { it.uppercase() }}."
+    Sharing.NOT_PRIVATE -> "Not sharing: Windows doesn't have this network set to Private. It sets every network " +
+        "to Public until it's told otherwise. If this is your own network, set it to Private in Windows: Settings, " +
+        "Network & internet, then your Wi-Fi's or Ethernet's properties, Network profile type. Sharing then starts " +
+        "by itself."
+    Sharing.NO_NETWORK -> "Not sharing: this PC isn't connected to a home or office network."
+    Sharing.PORT_IN_USE -> "Not sharing: another program on this PC is using port ${share.port}. Close it, and " +
+        "sharing starts by itself."
+}
+
+internal fun devicesConnected(n: Int): String = when (n) {
+    0 -> "no devices connected"
+    1 -> "1 device connected"
+    else -> "$n devices connected"
 }
 
 /**
