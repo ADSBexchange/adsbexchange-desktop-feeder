@@ -27,7 +27,7 @@ import java.util.Locale
 
 /** The feed card's derived numbers: what reached ADS-B Exchange, how fast, and recent message rates. */
 data class FeedStats(
-    /** readsb's bytes_out minus the Beast data our own MLAT client read on loopback. */
+    /** What readsb sent on the feed this run ([ReceiverStatus.bytesSent]). */
     val bytesSent: Long? = null,
     val uploadBytesPerSec: Double? = null,
     /** Messages per second, one sample a second, oldest first; up to [FeedStatsTracker.HISTORY_SECONDS]. */
@@ -66,9 +66,8 @@ class FeedStatsTracker {
             while (rateHistory.size > HISTORY_SECONDS) rateHistory.removeFirst()
         }
         // readsb refreshes its byte counter about every 10 s; derive a rate between refreshes.
-        // Its bytes_out includes the Beast data our own MLAT client reads on loopback; take it out.
         val now = r.statsNow
-        val bytes = r.bytesSent?.let { (it - (status.mlat?.loopbackBytes ?: 0)).coerceAtLeast(0) }
+        val bytes = r.bytesSent
         if (now != null && bytes != null && now != lastStatsNow) {
             val prevNow = lastStatsNow
             val prevBytes = lastBytesSent

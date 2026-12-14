@@ -58,6 +58,13 @@ the app reads its Beast output, on port 30005 as standard. Enter that receiver's
 for MLAT. Only use this for a receiver that doesn't already feed ADS-B Exchange itself: otherwise
 ADS-B Exchange gets its aircraft twice, and two MLAT stations at one spot can upset MLAT.
 
+**Using another program on the same PC?** A viewer such as PlanePlotter or Virtual Radar Server can
+read what the feeder receives while it feeds: connect it to `127.0.0.1`, port 30005 (Beast format).
+The port only answers on this PC, so use `127.0.0.1` and not the PC's network address; other
+devices on your network can't connect. If another program already has port 30005 when the feeder
+starts, the feeder uses a different port and names it in `readsb.log`. Only one program can use
+the stick itself, so start the other program as a reader, not on the stick.
+
 Uninstalling (Settings > Apps) removes the app and its shortcuts. Your settings and history stay
 in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 

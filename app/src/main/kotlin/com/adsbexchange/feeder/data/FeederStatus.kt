@@ -114,11 +114,6 @@ data class MlatStatus(
     val syncsSent: Long = 0,
     val mlatSent: Long = 0,
     val bytesSent: Long = 0,
-    /**
-     * This readsb session's Beast data read by the MLAT client on loopback, as of readsb's current
-     * stats.json. readsb counts it in its bytes_out, so it's subtracted to get what the feed sent.
-     */
-    val loopbackBytes: Long = 0,
     /** Server message of the day, or why it refused the connection. */
     val message: String? = null,
 ) {
@@ -129,7 +124,7 @@ data class MlatStatus(
         .put("badSyncTimeout", badSyncTimeout ?: JSONObject.NULL)
         .put("requested", requested).put("adsbAircraft", adsbAircraft).put("modesAircraft", modesAircraft)
         .put("syncsSent", syncsSent).put("mlatSent", mlatSent).put("bytesSent", bytesSent)
-        .put("loopbackBytes", loopbackBytes).put("message", message ?: JSONObject.NULL)
+        .put("message", message ?: JSONObject.NULL)
 
     companion object {
         fun fromJson(o: JSONObject?): MlatStatus? = o?.let {
@@ -147,7 +142,6 @@ data class MlatStatus(
                 syncsSent = it.optLong("syncsSent"),
                 mlatSent = it.optLong("mlatSent"),
                 bytesSent = it.optLong("bytesSent"),
-                loopbackBytes = it.optLong("loopbackBytes"),
                 message = it.optStringOrNull("message"),
             )
         }
