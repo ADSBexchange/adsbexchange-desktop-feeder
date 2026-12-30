@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Card
@@ -69,12 +71,13 @@ import com.adsbexchange.feeder.data.ReceiverStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 /** An aircraft with a position, placed relative to the receiver. */
-private class Blip(val aircraft: Aircraft, val distanceNm: Double, val bearingDeg: Double) {
+internal class Blip(val aircraft: Aircraft, val distanceNm: Double, val bearingDeg: Double) {
     val stale get() = (aircraft.seenPosSecondsAgo ?: 0.0) > RadarMath.STALE_POSITION_S
 }
 
@@ -158,14 +161,23 @@ fun RadarScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth > maxHeight) {
             // A desktop window: the radar as large as the height allows, the rest beside it.
+            val radarWidth = maxWidth - 320.dp - 16.dp
+            // In a window of the default size the radar's panel is taller than its circle. The altitude colours
+            // go in that room, if it's enough for them (34 dp) and the text for no aircraft (two lines, 48 dp).
+            val legendBelow = (maxHeight - radarWidth) / 2 >= 82.dp
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                radar(Modifier.weight(1f).fillMaxHeight())
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    radar(Modifier.fillMaxSize())
+                    if (legendBelow) {
+                        AltitudeLegend(Modifier.padding(horizontal = 12.dp).offset(y = radarWidth / 2 + 20.dp), DarkPalette.textSecondary)
+                    }
+                }
                 ScrollingColumn(
                     Modifier.width(320.dp).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     panel(this)
-                    AltitudeLegend()
+                    if (!legendBelow) AltitudeLegend()
                     selectedBlip?.let { DetailCard(it, onClose = { selected = null }) }
                 }
             }
@@ -225,9 +237,9 @@ private fun RadarCanvas(
             val a = Math.toRadians(bearingDeg)
             return Offset(center.x + (nm * pxPerNm * sin(a)).toFloat(), center.y - (nm * pxPerNm * cos(a)).toFloat())
         }
-        // Nearest first: they get the labels when space runs out. The selected one goes first of all.
+        // Nearest first: they get the labels when space runs out. The selected one goes first of all, then emergencies.
         val placed = blips.filter { it.distanceNm <= rangeNm }
-            .sortedWith(compareBy<Blip> { it.aircraft.hex != selected }.thenBy { it.distanceNm })
+            .sortedWith(compareBy<Blip>({ it.aircraft.hex != selected }, { emergencyText(it.aircraft) == null }, { it.distanceNm }))
             .map { it to toScreen(it.distanceNm, it.bearingDeg) }
         val hits by rememberUpdatedState(placed)
         val select by rememberUpdatedState(onSelect)
@@ -353,12 +365,16 @@ private fun DrawScope.drawAircraft(blip: Blip, p: Offset, icon: Path, selected: 
             }
         }
     }
-    if (selected) drawCircle(Color.White, 14.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+    // An emergency gets a ring too, not a red icon: the icon's colour is the altitude, and that can be red.
+    if (selected || emergencyText(a) != null) {
+        drawCircle(if (selected) Color.White else DarkPalette.red, 14.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+    }
 }
 
 /**
  * Callsign (or hex) and altitude beside each aircraft, nearest first; a label that would overlap
  * one already drawn tries the other side, then below, and is left out if those are taken too.
+ * An emergency goes on top of the label, as on air traffic control's displays.
  * Returns [avoid] plus where the labels went.
  */
 private fun DrawScope.drawLabels(
@@ -369,9 +385,15 @@ private fun DrawScope.drawLabels(
     val bounds = Rect(0f, 0f, size.width, size.height)
     for ((blip, p) in placed) {
         val a = blip.aircraft
-        // The selected aircraft's label starts outside its 14 dp ring.
-        val gap = (if (a.hex == selected) 17.dp else 11.dp).toPx()
+        val emergency = emergencyText(a)
+        // With a ring around the aircraft (14 dp), the label starts outside it.
+        val gap = (if (a.hex == selected || emergency != null) 17.dp else 11.dp).toPx()
         val text = buildAnnotatedString {
+            emergency?.let {
+                withStyle(SpanStyle(color = Color.White, background = DarkPalette.red, fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold)) { append("\u00A0$it\u00A0") }
+                append("\n")
+            }
             withStyle(SpanStyle(color = if (a.hex == selected) Color.White else DarkPalette.text, fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold, shadow = shadow)) {
                 append(a.callsign ?: a.hex.uppercase(Locale.US))
@@ -478,10 +500,10 @@ private fun planePath(half: Float): Path {
 
 /** The altitude scale, as on the ADS-B Exchange map, with a swatch for aircraft on the ground. */
 @Composable
-private fun AltitudeLegend() {
+private fun AltitudeLegend(modifier: Modifier = Modifier, textColor: Color = Brand.TextSecondary) {
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(color = Brand.TextSecondary, fontSize = 11.sp)
-    Canvas(Modifier.fillMaxWidth().height(36.dp).padding(vertical = 4.dp)) {
+    val style = TextStyle(color = textColor, fontSize = 11.sp)
+    Canvas(modifier.fillMaxWidth().height(36.dp).padding(vertical = 4.dp)) {
         val groundLabel = measurer.measure("Ground", style)
         val swatch = 10.dp.toPx()
         drawRect(Color(0xFF8C8C8C), Offset(0f, 0f), Size(swatch, swatch))
@@ -503,40 +525,98 @@ private fun AltitudeLegend() {
 @Composable
 private fun DetailCard(blip: Blip, onClose: () -> Unit) {
     val a = blip.aircraft
+    val mapLink = @Composable {
+        LinkButton(onClick = { openUrl(Links.aircraft(a.hex)) }) { Text("Open on the ADS-B Exchange map") }
+    }
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Brand.Panel)) {
-        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    buildString {
-                        append(a.callsign ?: a.hex.uppercase(Locale.US))
-                        if (a.callsign != null) append("  ").append(a.hex.uppercase(Locale.US))
-                    },
-                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
-                )
-                // No material-icons dependency on the desktop, so a plain button rather than the phone's ✕ icon.
-                LinkButton(onClick = onClose) { Text("Close") }
-            }
-            Text(details(blip), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LinkButton(onClick = { openUrl(Links.aircraft(a.hex)) }, modifier = Modifier.padding(top = 2.dp)) {
-                Text("Open on the ADS-B Exchange map")
+        // The buttons have 12 dp of their own around their text; with the same around the rest, it all lines up.
+        BoxWithConstraints(Modifier.padding(4.dp)) {
+            // One to a line beside the radar. Under it the card is wide, and any height it saves is the radar's.
+            val perLine = (maxWidth / 200.dp).toInt().coerceAtLeast(1)
+            Column {
+                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            buildString {
+                                append(a.callsign ?: a.hex.uppercase(Locale.US))
+                                if (a.callsign != null) append("  ").append(a.hex.uppercase(Locale.US))
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        categoryText(a.category)?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (perLine > 2) mapLink()
+                    // No material-icons dependency on the desktop, so a plain button rather than the phone's ✕ icon.
+                    LinkButton(onClick = onClose) { Text("Close") }
+                }
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    emergencyText(a)?.let { StatusLine(Brand.Red, it) }
+                    details(blip).chunked(perLine).forEach { line ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            line.forEach { (label, value) -> Box(Modifier.weight(1f)) { DetailRow(label, value) } }
+                            repeat(perLine - line.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+                if (perLine <= 2) mapLink()
             }
         }
     }
 }
 
-private fun details(blip: Blip): String {
+/** What the card says about an aircraft, as labels and values. Aircraft send only some of it. */
+internal fun details(blip: Blip): List<Pair<String, String>> {
     val a = blip.aircraft
     return buildList {
+        if (a.emergency == "lifeguard") add("Priority" to "medical flight")
         when {
-            a.onGround -> add("on the ground")
-            a.altitudeFt != null -> add("%,d ft".format(Locale.US, a.altitudeFt))
+            a.onGround -> add("Altitude" to "on the ground")
+            a.altitudeFt != null -> add("Altitude" to "%,d ft".format(Locale.US, a.altitudeFt))
         }
-        a.groundSpeedKt?.let { add("%.0f kt".format(Locale.US, it)) }
-        a.trackDeg?.let { add("track %03.0f°".format(Locale.US, it)) }
-        add("%.0f nm %s".format(Locale.US, blip.distanceNm, compassPoint(blip.bearingDeg)))
-        a.rssi?.let { add("signal %.1f dBFS".format(Locale.US, it)) }
-        a.seenPosSecondsAgo?.takeIf { it > RadarMath.STALE_POSITION_S }?.let { add("position ${it.toInt()} s old") }
-    }.joinToString(" · ")
+        // Not in level flight, where the rate wanders a step of 64 ft/min either way, nor on the ground:
+        // readsb keeps the last rate for a while, so just after a landing it would still say descending.
+        a.verticalRateFpm?.takeIf { !a.onGround && abs(it) >= 100 }?.let {
+            add((if (it > 0) "Climbing" else "Descending") to "%,d fpm".format(Locale.US, abs(it)))
+        }
+        a.groundSpeedKt?.let { add("Speed" to "%.0f kt".format(Locale.US, it)) }
+        a.trackDeg?.let { add("Track" to "%03.0f°".format(Locale.US, it)) }
+        add("Distance" to "%.0f nm %s".format(Locale.US, blip.distanceNm, compassPoint(blip.bearingDeg)))
+        a.squawk?.let { add("Squawk" to it) }
+        a.rssi?.let { add("Signal" to "%.1f dBFS".format(Locale.US, it)) }
+        a.seenPosSecondsAgo?.takeIf { it > RadarMath.STALE_POSITION_S }?.let { add("Position" to "${it.toInt()} s old") }
+    }
+}
+
+/** ADS-B's emitter category in words, or null when the aircraft doesn't say (A0, B0 and the reserved ones). */
+internal fun categoryText(category: String?): String? = when (category) {
+    "A1" -> "Light aircraft"
+    "A2" -> "Small aircraft"
+    "A3", "A4" -> "Large aircraft" // A4 is a large one with a strong wake, such as the Boeing 757
+    "A5" -> "Heavy aircraft"
+    "A6" -> "High-performance aircraft"
+    "A7" -> "Helicopter"
+    "B1" -> "Glider"
+    "B2" -> "Balloon or airship"
+    "B3" -> "Skydiver"
+    "B4" -> "Ultralight"
+    "B6" -> "Drone"
+    "B7" -> "Spacecraft"
+    "C1" -> "Emergency vehicle"
+    "C2" -> "Service vehicle"
+    "C3", "C4", "C5" -> "Obstacle"
+    else -> null
+}
+
+/** The emergency an aircraft reports, or null. Some only set the transponder code for it. */
+internal fun emergencyText(a: Aircraft): String? = when {
+    a.emergency == "unlawful" || a.squawk == "7500" -> "Unlawful interference"
+    a.emergency == "nordo" || a.squawk == "7600" -> "Radio failure"
+    a.emergency == "general" || a.squawk == "7700" -> "Emergency"
+    a.emergency == "minfuel" -> "Minimum fuel"
+    a.emergency == "downed" -> "Downed aircraft"
+    else -> null
 }
 
 private fun compassPoint(bearingDeg: Double): String =

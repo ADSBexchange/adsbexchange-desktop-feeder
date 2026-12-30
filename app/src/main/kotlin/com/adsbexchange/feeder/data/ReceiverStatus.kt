@@ -47,6 +47,14 @@ data class Aircraft(
     val seenSecondsAgo: Double?,
     /** How old the position is, s. readsb keeps reporting a position for a while after the last one. */
     val seenPosSecondsAgo: Double? = null,
+    /** Climbing (positive) or descending, ft/min. */
+    val verticalRateFpm: Int? = null,
+    /** The transponder code: four digits, each 0 to 7. */
+    val squawk: String? = null,
+    /** The kind of aircraft it says it is: ADS-B's emitter category, such as "A3" (large) or "A7" (helicopter). */
+    val category: String? = null,
+    /** The emergency it's reporting, by readsb's name for it ("general", "nordo"), or null for none. */
+    val emergency: String? = null,
 )
 
 enum class FeedState { UNKNOWN, CONNECTED, DISCONNECTED }
@@ -136,6 +144,11 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             rssi = o.optDoubleOrNull("rssi"),
             seenSecondsAgo = o.optDoubleOrNull("seen"),
             seenPosSecondsAgo = o.optDoubleOrNull("seen_pos"),
+            // Some aircraft send only the GPS rate; the barometric one goes with the altitude shown.
+            verticalRateFpm = (o.optDoubleOrNull("baro_rate") ?: o.optDoubleOrNull("geom_rate"))?.toInt(),
+            squawk = o.optString("squawk").ifBlank { null },
+            category = o.optString("category").ifBlank { null },
+            emergency = o.optString("emergency").takeUnless { it.isBlank() || it == "none" },
         )
     }
 
