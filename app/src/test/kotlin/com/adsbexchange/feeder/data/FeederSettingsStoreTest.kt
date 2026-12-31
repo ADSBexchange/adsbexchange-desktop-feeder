@@ -146,6 +146,13 @@ class FeederSettingsStoreTest {
     }
 
     @Test
+    fun theRadarStartsFlatAndRemembers3d() {
+        assertEquals(false, FeederSettings.load(paths).radarTilted)
+        FeederSettings.update(paths) { it.copy(radarTilted = true) }
+        assertTrue(FeederSettings.load(paths).radarTilted)
+    }
+
+    @Test
     fun radarAirportsDefaultsOnAndPersistsOff() {
         assertTrue(FeederSettings.load(paths).radarAirports)
         FeederSettings.update(paths) { it.copy(radarAirports = false) }

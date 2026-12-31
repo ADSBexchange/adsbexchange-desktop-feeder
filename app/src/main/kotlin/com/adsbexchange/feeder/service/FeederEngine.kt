@@ -17,10 +17,13 @@ import com.adsbexchange.feeder.data.FeederStatus.State
 import com.adsbexchange.feeder.data.HistoryRecorder
 import com.adsbexchange.feeder.data.HistorySamples
 import com.adsbexchange.feeder.data.HistoryStore
+import com.adsbexchange.feeder.data.FlightPath
+import com.adsbexchange.feeder.data.FlightPaths
 import com.adsbexchange.feeder.data.Lan
 import com.adsbexchange.feeder.data.MlatReadiness
 import com.adsbexchange.feeder.data.MlatStatus
 import com.adsbexchange.feeder.data.ReceiverSource
+import com.adsbexchange.feeder.data.ReceiverStatusReader
 import com.adsbexchange.feeder.data.ReceptionLog
 import com.adsbexchange.feeder.data.ReceptionSample
 import com.adsbexchange.feeder.data.StationLocation
@@ -207,6 +210,12 @@ class FeederEngine(
     private var history: HistoryRecorder? = null
     private var historyStore: HistoryStore? = null
     private var lastAircraftSampleMtime = 0L
+    /** For the radar's replay. Kept across runs, so a restart doesn't empty it. */
+    private val flightPathRecorder = FlightPaths()
+    private val aircraftReader = ReceiverStatusReader(paths)
+    private val _flightPaths = MutableStateFlow<Map<String, FlightPath>>(emptyMap())
+    /** Where every aircraft heard was over the last 17 minutes. */
+    val flightPaths: StateFlow<Map<String, FlightPath>> = _flightPaths.asStateFlow()
     /** For the Graphs page. Kept across runs, so a restart doesn't cut its 5 minutes short. */
     private val receptionLog = ReceptionLog(paths.graphsDir)
     /** When it wasn't feeding; null until the saved one has been read. See [noteFeeding]. */
@@ -653,6 +662,10 @@ class FeederEngine(
             }
         }
         recordHistory(visible)
+        if (ticks % FLIGHT_PATH_TICKS == 0) {
+            // Whether the window is open or not: see FlightPaths. The time is readsb's, so one that hangs adds nothing.
+            aircraftReader.aircraft()?.let { (aircraft, at) -> _flightPaths.value = flightPathRecorder.update(aircraft, at) }
+        }
         if (ticks % RECEPTION_SAMPLE_TICKS == RECEPTION_SAMPLE_TICKS - 1) recordReception()
         watchFeed(s)
         updateMlat(s, visible)
@@ -1208,6 +1221,7 @@ class FeederEngine(
         fun defaultRestartDelayMs(failedStarts: Int, noSdr: Boolean): Long = 1000L *
             if (noSdr) NO_SDR_RETRY_S else (RESTART_MIN_S shl failedStarts.coerceAtMost(3)).coerceAtMost(RESTART_MAX_S)
         private const val MLAT_COUNTERS_EVERY_TICKS = 2
+        private const val FLIGHT_PATH_TICKS = 5 // 10 s
         private const val RECEPTION_SAMPLE_TICKS = 30 // 1 min
         private const val FEED_CHECK_MS = 10_000L
         private const val FEED_LOG_SAVE_MS = 5 * 60_000L

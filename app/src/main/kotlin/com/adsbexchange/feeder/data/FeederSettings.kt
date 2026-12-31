@@ -163,6 +163,8 @@ data class FeederSettings(
     val radarRangeNm: Int = 0,
     /** Show nearby airports on the radar ([Airports]). */
     val radarAirports: Boolean = true,
+    /** The radar in 3D rather than from above. */
+    val radarTilted: Boolean = false,
     /** Settings > Appearance: the app's look. Dark, its own, to start with. */
     val appearance: Appearance = Appearance.DARK,
 ) {
@@ -274,6 +276,7 @@ data class FeederSettings(
         .put("altitudeUnit", altitudeUnit?.symbol ?: JSONObject.NULL)
         .put("radarRangeNm", radarRangeNm)
         .put("radarAirports", radarAirports)
+        .put("radarTilted", radarTilted)
         .put("appearance", appearance.key)
 
     companion object {
@@ -394,6 +397,7 @@ data class FeederSettings(
                 altitudeUnit = AltitudeUnit.ofSymbol(o.optString("altitudeUnit").takeIf { !o.isNull("altitudeUnit") }),
                 radarRangeNm = o.optInt("radarRangeNm", 0),
                 radarAirports = o.optBoolean("radarAirports", true),
+                radarTilted = o.optBoolean("radarTilted", false),
                 appearance = Appearance.ofKey(o.optString("appearance")),
             )
         }

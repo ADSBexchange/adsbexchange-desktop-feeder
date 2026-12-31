@@ -127,6 +127,14 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
         )
     }
 
+    /** The aircraft readsb hears and when it said so (ms), without the rest; null if it hasn't yet. */
+    fun aircraft(): Pair<List<Aircraft>, Long>? {
+        val json = paths.aircraftJson.readJson() ?: return null
+        val now = json.optDoubleOrNull("now") ?: return null
+        val list = json.optJSONArray("aircraft") ?: return null
+        return (0 until list.length()).map { parseAircraft(list.getJSONObject(it), null, null) } to (now * 1000).toLong()
+    }
+
     private fun parseAircraft(o: JSONObject, rxLat: Double?, rxLon: Double?): Aircraft {
         val lat = o.optDoubleOrNull("lat")
         val lon = o.optDoubleOrNull("lon")

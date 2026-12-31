@@ -23,7 +23,8 @@ Discord server (Settings > Help in the app).
 - **Sets up the stick's driver itself.** No Zadig step: the first time a stick is plugged in,
   Windows asks for permission to install its driver, and feeding starts.
 - **Shows what you're receiving:** a live feed and MLAT status, a radar of the aircraft around you
-  with nearby airports, the aircraft list, and your lifetime history, milestones and reception range.
+  with nearby airports (from above or in 3D, and it can replay the last 17 minutes), the aircraft
+  list, and your lifetime history, milestones and reception range.
 - **Runs quietly in the background**, from the notification area. It starts with Windows (Settings
   can turn that off), uses about 0.5% of the CPU, and on a laptop pauses on battery and holds back
   its stats on metered connections (both can be changed in Settings).
@@ -134,6 +135,8 @@ graphs stay in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 | Stats uploads, as ADS-B Exchange's stats package sends them | `service/StatsUploader.kt` |
 | When it wasn't feeding, and whether that was a fault or the PC being off, asleep or paused (`feed-log.json`) | `data/FeedLog.kt` |
 | The figures behind the Graphs page: a line every 5 minutes, a file a month (`graphs/`), kept for two years | `data/ReceptionLog.kt` |
+| Where every aircraft was over the last 17 minutes, for the replay and the 3D paths: in memory only | `data/FlightPaths.kt` |
+| The radar from above, in 3D (with its small aircraft models), and the replay | `ui/RadarScreen.kt`, `ui/TiltedRadar.kt`, `ui/AircraftModels.kt`, `ui/Replay.kt` |
 | Sharing with the network (Settings > Sharing): a one-way copy of readsb's Beast output on the PC's network address | `service/BeastRelay.kt` |
 | Finding sticks and installing WinUSB | `service/SdrDriver.kt`, `native/rtlsdr-driver/` |
 | Which stick readsb opens when there's more than one | `service/StickChoice.kt` |

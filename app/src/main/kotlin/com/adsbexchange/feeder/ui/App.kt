@@ -37,6 +37,7 @@ import com.adsbexchange.feeder.data.FeederSettings
 import com.adsbexchange.feeder.data.FeederStatus
 import com.adsbexchange.feeder.data.History
 import com.adsbexchange.feeder.data.RadarTrails
+import com.adsbexchange.feeder.data.mlatAltitudeM
 import com.adsbexchange.feeder.data.ReceiverStatus
 import com.adsbexchange.feeder.data.ReceiverStatusReader
 import com.adsbexchange.feeder.resources.Res
@@ -72,6 +73,9 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
     val trails = remember { RadarTrails() }
     var trailMap by remember { mutableStateOf(emptyMap<String, List<RadarTrails.Point>>()) }
     var radarRangeNm by remember { mutableStateOf(FeederSettings.load(paths).radarRangeNm) }
+    var radarTilted by remember { mutableStateOf(FeederSettings.load(paths).radarTilted) }
+    val radarAngle = remember { RadarAngle() }
+    val flightPaths by engine.flightPaths.collectAsState()
     var radarAirports by remember { mutableStateOf(FeederSettings.load(paths).radarAirports) }
 
     // readsb rewrites aircraft.json every second; follow it while the window is open.
@@ -170,6 +174,13 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
                                 radarAirports = on
                                 FeederSettings.update(paths) { it.copy(radarAirports = on) }
                             },
+                            paths = flightPaths, tilted = radarTilted,
+                            onSetTilted = { on ->
+                                radarTilted = on
+                                FeederSettings.update(paths) { it.copy(radarTilted = on) }
+                            },
+                            angle = radarAngle,
+                            groundFt = remember(page) { (FeederSettings.load(paths).mlatAltitudeM() ?: 0.0) / 0.3048 },
                         )
                         Page.AIRCRAFT -> AircraftScreen(receiver)
                         Page.GRAPHS -> GraphsScreen(paths, timeline)

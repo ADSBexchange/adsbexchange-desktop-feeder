@@ -62,10 +62,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adsbexchange.feeder.data.Aircraft
 import com.adsbexchange.feeder.data.Airports
+import com.adsbexchange.feeder.data.FlightPath
 import com.adsbexchange.feeder.data.RadarTrails
 import com.adsbexchange.feeder.data.ReceiverStatus
 import kotlinx.coroutines.Dispatchers
@@ -85,13 +87,15 @@ internal class Blip(val aircraft: Aircraft, val distanceNm: Double, val bearingD
 internal fun placeAround(r: ReceiverStatus): List<Blip>? {
     val rxLat = r.receiverLat ?: return null
     val rxLon = r.receiverLon ?: return null
-    return r.aircraft.mapNotNull { a ->
-        val lat = a.lat ?: return@mapNotNull null
-        val lon = a.lon ?: return@mapNotNull null
-        if ((a.seenPosSecondsAgo ?: 0.0) > RadarMath.MAX_POSITION_AGE_S) return@mapNotNull null
-        val (d, b) = RadarMath.distanceBearing(rxLat, rxLon, lat, lon)
-        Blip(a, d, b)
-    }
+    return placeAround(r.aircraft, rxLat, rxLon)
+}
+
+internal fun placeAround(aircraft: List<Aircraft>, rxLat: Double, rxLon: Double): List<Blip> = aircraft.mapNotNull { a ->
+    val lat = a.lat ?: return@mapNotNull null
+    val lon = a.lon ?: return@mapNotNull null
+    if ((a.seenPosSecondsAgo ?: 0.0) > RadarMath.MAX_POSITION_AGE_S) return@mapNotNull null
+    val (d, b) = RadarMath.distanceBearing(rxLat, rxLon, lat, lon)
+    Blip(a, d, b)
 }
 
 /** Until most directions have heard something it's a star of spokes rather than an outline, so wait. */
@@ -102,15 +106,20 @@ internal fun coverageOutline(coverage: List<Double>?): List<Double>? = coverage?
  * plus the coverage outline from History, short trails and, if [showAirports], nearby airports
  * (OurAirports, bundled). The range is a fixed choice or Auto; clicking an aircraft shows its details. Ported from the phone feeder (611c5a5, 877d6b9), with a
  * side column instead of the phone's single column when the window is wider than tall.
+ * It's drawn from above, or with [tilted] in 3D ([TiltedRadar]); either can replay the last 17 minutes.
  *
  * @param rangeNm the saved choice: 0 for Auto, else one of [RadarMath.CHOICES_NM].
  * @param coverage History's range plot, by direction, when it's been read.
+ * @param paths the last 17 minutes of every aircraft, for the replay and the 3D paths.
+ * @param groundFt the antenna's altitude, where the 3D view's disc is.
  */
 @Composable
 fun RadarScreen(
     receiver: ReceiverStatus?, running: Boolean, trails: Map<String, List<RadarTrails.Point>>,
     coverage: List<Double>?, rangeNm: Int, onSetRange: (Int) -> Unit,
     showAirports: Boolean, onSetAirports: (Boolean) -> Unit,
+    paths: Map<String, FlightPath> = emptyMap(), tilted: Boolean = false, onSetTilted: (Boolean) -> Unit = {},
+    angle: RadarAngle = remember { RadarAngle() }, groundFt: Double = 0.0,
 ) {
     // Read once, off the UI thread (half a megabyte); the airports appear a moment after the radar.
     val airportList by produceState<Airports?>(null) { value = withContext(Dispatchers.IO) { Airports.bundled } }
@@ -122,9 +131,15 @@ fun RadarScreen(
         return CenteredMessage("The radar needs the receiver's position. Set it in Settings, under Receiver position.")
     }
 
-    val blips = placeAround(r).orEmpty()
+    val replay = remember { RadarReplay() }
+    val blips = if (replay.on) placeAround(replay.aircraft(), rxLat, rxLon) else placeAround(r).orEmpty()
     var autoNm by remember { mutableStateOf<Int?>(null) }
-    val auto = RadarMath.autoRange(blips.maxOfOrNull { it.distanceNm }, autoNm)
+    // One range for all of a replay, or it would keep zooming.
+    val replayed = replay.paths
+    val furthest = if (replay.on) remember(replayed) {
+        replayed.values.maxOfOrNull { path -> path.points.maxOf { RadarMath.distanceBearing(rxLat, rxLon, it.lat, it.lon).first } }
+    } else blips.maxOfOrNull { it.distanceNm }
+    val auto = RadarMath.autoRange(furthest, autoNm)
     SideEffect { autoNm = auto }
     val shownNm = rangeNm.takeIf { it > 0 } ?: auto
     val list = airportList
@@ -136,15 +151,21 @@ fun RadarScreen(
     val outline = coverageOutline(coverage)
     val beyond = blips.count { it.distanceNm > shownNm }
     val header = buildString {
-        append("${r.aircraft.size} aircraft · ${blips.size - beyond} on the radar")
+        append(if (replay.on) "Replay: ${blips.size - beyond} on the radar" else "${r.aircraft.size} aircraft · ${blips.size - beyond} on the radar")
         if (beyond > 0) append(" · $beyond beyond $shownNm nm")
     }
 
     // The radar keeps the dark look in either Appearance: its aircraft colours are set for it.
     val radar = @Composable { modifier: Modifier ->
         Box(modifier.background(DarkPalette.page, RoundedCornerShape(8.dp))) {
-            RadarCanvas(blips, trails, outline, airports, shownNm, selected, rxLat, rxLon, onSelect = { selected = it })
-            if (blips.isEmpty()) {
+            if (tilted) {
+                TiltedRadar(blips, if (replay.on) replayed else paths, if (replay.on) replay.timeMs else System.currentTimeMillis(),
+                    outline, airports, shownNm, groundFt, angle, selected, rxLat, rxLon, onSelect = { selected = it })
+            } else {
+                RadarCanvas(blips, if (replay.on) replay.trails() else trails, outline, airports, shownNm, selected, rxLat, rxLon,
+                    onSelect = { selected = it })
+            }
+            if (blips.isEmpty() && !replay.on) {
                 Text(
                     if (r.aircraft.isEmpty()) "Listening… no aircraft heard yet."
                     else "Aircraft heard, but none has sent its position yet.",
@@ -155,45 +176,60 @@ fun RadarScreen(
             }
         }
     }
-    val panel = @Composable { scope: ColumnScope ->
+    val count = @Composable { modifier: Modifier ->
+        Text(header, modifier, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    // [wide]: the count beside the chips rather than below them, as any height it saves is the radar's.
+    val panel = @Composable { scope: ColumnScope, wide: Boolean ->
         with(scope) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Chips(listOf(false, true), tilted, { if (it) "3D" else "Flat" }, onSetTilted)
+                Spacer(Modifier.width(8.dp))
+                FilterChip(
+                    selected = showAirports, onClick = { onSetAirports(!showAirports) },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.GreenDeep, selectedLabelColor = Brand.Green),
+                    label = { Text("Airports") },
+                )
+                if (wide) count(Modifier.padding(start = 8.dp))
+            }
             RangeChips(rangeNm, auto, onSetRange)
-            FilterChip(
-                selected = showAirports, onClick = { onSetAirports(!showAirports) },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.GreenDeep, selectedLabelColor = Brand.Green),
-                label = { Text("Airports") },
-            )
-            Text(header, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!wide) count(Modifier)
         }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth > maxHeight) {
+        // In 3D the picture is wider than it's tall, so in a window that isn't it goes above the rest.
+        if (maxWidth > maxHeight && (!tilted || maxWidth >= 900.dp)) {
             // A desktop window: the radar as large as the height allows, the rest beside it.
             val radarWidth = maxWidth - 320.dp - 16.dp
+            val radarHeight = maxHeight - 56.dp // the replay's controls below it
             // In a window of the default size the radar's panel is taller than its circle. The altitude colours
             // go in that room, if it's enough for them (34 dp) and the text for no aircraft (two lines, 48 dp).
-            val legendBelow = (maxHeight - radarWidth) / 2 >= 82.dp
+            val legendBelow = !tilted && (radarHeight - radarWidth) / 2 >= 82.dp
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    radar(Modifier.fillMaxSize())
-                    if (legendBelow) {
-                        AltitudeLegend(Modifier.padding(horizontal = 12.dp).offset(y = radarWidth / 2 + 20.dp), DarkPalette.textSecondary)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        radar(Modifier.fillMaxSize())
+                        if (legendBelow) {
+                            AltitudeLegend(Modifier.padding(horizontal = 12.dp).offset(y = radarWidth / 2 + 20.dp), DarkPalette.textSecondary)
+                        }
                     }
+                    ReplayBar(replay, paths, Modifier.height(56.dp))
                 }
                 ScrollingColumn(
                     Modifier.width(320.dp).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    panel(this)
+                    panel(this, false)
                     if (!legendBelow) AltitudeLegend()
                     selectedBlip?.let { DetailCard(it, onClose = { selected = null }) }
                 }
             }
         } else {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                panel(this)
+                panel(this, true)
                 radar(Modifier.weight(1f).fillMaxWidth())
+                ReplayBar(replay, paths)
                 AltitudeLegend()
                 selectedBlip?.let { DetailCard(it, onClose = { selected = null }) }
             }
@@ -277,7 +313,7 @@ internal fun RadarCanvas(
             val disc = Path().apply { addOval(Rect(center, radius)) }
             val ringLabels = drawRings(measurer, center, radius, rangeNm, ringColor, labelColor)
             clipPath(disc) {
-                coverage?.let { drawCoverage(it, ::toScreen) }
+                coverage?.let { drawCoverageOutline(it, ::toScreen) }
                 // Under the trails and aircraft, so the traffic stays on top.
                 for (a in airports) drawAirport(a.airport, toScreen(a.distanceNm, a.bearingDeg))
                 for ((blip, p) in placed) {
@@ -342,7 +378,7 @@ private fun DrawScope.drawRings(
 }
 
 /** The furthest each direction has been heard (History's range plot), as a faint outline. */
-private fun DrawScope.drawCoverage(rangeNm: List<Double>, toScreen: (Double, Double) -> Offset) {
+internal fun DrawScope.drawCoverageOutline(rangeNm: List<Double>, toScreen: (Double, Double) -> Offset) {
     val sector = 360.0 / rangeNm.size
     val shape = Path()
     rangeNm.forEachIndexed { i, nm ->
@@ -384,11 +420,12 @@ private fun DrawScope.drawAircraft(blip: Blip, p: Offset, icon: Path, selected: 
 /**
  * Callsign (or hex) and altitude beside each aircraft, nearest first; a label that would overlap
  * one already drawn tries the other side, then below, and is left out if those are taken too.
- * An emergency goes on top of the label, as on air traffic control's displays.
+ * [gap] is the room for the aircraft itself. An emergency goes on top of the label, as on air traffic control's displays.
  * Returns [avoid] plus where the labels went.
  */
-private fun DrawScope.drawLabels(
+internal fun DrawScope.drawLabels(
     measurer: TextMeasurer, placed: List<Pair<Blip, Offset>>, selected: String?, avoid: List<Rect>, namesOnly: Boolean,
+    gap: Dp = 11.dp,
 ): List<Rect> {
     val shadow = Shadow(Color.Black, blurRadius = 4f)
     val taken = ArrayList(avoid)
@@ -397,7 +434,7 @@ private fun DrawScope.drawLabels(
         val a = blip.aircraft
         val emergency = emergencyText(a)
         // With a ring around the aircraft (14 dp), the label starts outside it.
-        val gap = (if (a.hex == selected || emergency != null) 17.dp else 11.dp).toPx()
+        val gapPx = (if (a.hex == selected || emergency != null) gap + 6.dp else gap).toPx()
         val text = buildAnnotatedString {
             emergency?.let {
                 withStyle(SpanStyle(color = Color.White, background = DarkPalette.red, fontSize = 11.sp,
@@ -417,11 +454,13 @@ private fun DrawScope.drawLabels(
         val lw = layout.size.width.toFloat()
         val lh = layout.size.height.toFloat()
         val spot = listOf(
-            Offset(p.x + gap, p.y - lh / 2),
-            Offset(p.x - gap - lw, p.y - lh / 2),
-            Offset(p.x - lw / 2, p.y + gap),
+            Offset(p.x + gapPx, p.y - lh / 2),
+            Offset(p.x - gapPx - lw, p.y - lh / 2),
+            Offset(p.x - lw / 2, p.y + gapPx),
         ).map { Rect(it, Size(lw, lh)) }
-            .firstOrNull { r -> taken.none { it.overlaps(r) } && r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom }
+            .filter { r -> r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom }
+            // The selected one always has its label, even over another aircraft.
+            .let { spots -> spots.firstOrNull { r -> taken.none { it.overlaps(r) } } ?: spots.firstOrNull().takeIf { a.hex == selected } }
             ?: continue
         taken += spot
         drawText(layout, topLeft = spot.topLeft)
@@ -430,7 +469,7 @@ private fun DrawScope.drawLabels(
 }
 
 /** Airport markers: a ring, larger for larger airports, with a dot in the large ones. */
-private fun DrawScope.drawAirport(airport: Airports.Airport, p: Offset) {
+internal fun DrawScope.drawAirport(airport: Airports.Airport, p: Offset) {
     val r = when (airport.size) {
         Airports.Size.LARGE -> 5.dp
         Airports.Size.MEDIUM -> 4.dp
@@ -444,7 +483,7 @@ private fun DrawScope.drawAirport(airport: Airports.Airport, p: Offset) {
  * Each airport's code beside its marker, in the order given; left out where it would overlap [avoid],
  * another airport's marker, or a code already placed.
  */
-private fun DrawScope.drawAirportLabels(measurer: TextMeasurer, airports: List<Pair<String, Offset>>, avoid: List<Rect>) {
+internal fun DrawScope.drawAirportLabels(measurer: TextMeasurer, airports: List<Pair<String, Offset>>, avoid: List<Rect>) {
     val style = TextStyle(color = AIRPORT_COLOR, fontSize = 10.sp, shadow = Shadow(Color.Black, blurRadius = 3f))
     val taken = ArrayList(avoid)
     val markers = airports.map { (_, p) -> Rect(p, 6.dp.toPx()) }
@@ -480,7 +519,7 @@ private fun altitudeText(a: Aircraft): String? = when {
 }
 
 /** The altitude colour; grey on the ground or with no altitude. */
-private fun aircraftColor(a: Aircraft): Color {
+internal fun aircraftColor(a: Aircraft): Color {
     val alt = a.altitudeFt
     return when {
         a.onGround -> Color(0xFF8C8C8C)
