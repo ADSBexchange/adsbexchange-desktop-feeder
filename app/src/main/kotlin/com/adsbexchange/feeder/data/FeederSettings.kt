@@ -22,6 +22,10 @@ class FeederPaths(val base: File) {
     /** Written by the feeder engine; see [HistoryStore]. */
     val historyFile = File(base, "history.json")
     val historyAircraftFile = File(base, "history_aircraft.bin")
+    /** When this PC wasn't feeding, and why; see [FeedLogStore]. */
+    val feedLogFile = File(base, "feed-log.json")
+    /** What the receiver heard over time, for the Graphs page; see [ReceptionLog]. */
+    val graphsDir = File(base, "graphs")
     /** Held while the app runs, so a second copy doesn't start a second feeder. */
     val lockFile = File(base, "app.lock")
 
@@ -151,7 +155,7 @@ data class FeederSettings(
     val antennaAltitudeM: Double? = null,
     /**
      * The unit the altitude was typed in, saved by Settings since 0.5.21 (or by confirming it on the
-     * Status screen). Null for an altitude saved before then, when Settings took metres only; see
+     * Overview page). Null for an altitude saved before then, when Settings took metres only; see
      * [altitudeNeedsCheck].
      */
     val altitudeUnit: AltitudeUnit? = null,
@@ -159,6 +163,8 @@ data class FeederSettings(
     val radarRangeNm: Int = 0,
     /** Show nearby airports on the radar ([Airports]). */
     val radarAirports: Boolean = true,
+    /** The radar in 3D rather than from above. */
+    val radarTilted: Boolean = false,
     /** Settings > Appearance: the app's look. Dark, its own, to start with. */
     val appearance: Appearance = Appearance.DARK,
 ) {
@@ -270,6 +276,7 @@ data class FeederSettings(
         .put("altitudeUnit", altitudeUnit?.symbol ?: JSONObject.NULL)
         .put("radarRangeNm", radarRangeNm)
         .put("radarAirports", radarAirports)
+        .put("radarTilted", radarTilted)
         .put("appearance", appearance.key)
 
     companion object {
@@ -390,6 +397,7 @@ data class FeederSettings(
                 altitudeUnit = AltitudeUnit.ofSymbol(o.optString("altitudeUnit").takeIf { !o.isNull("altitudeUnit") }),
                 radarRangeNm = o.optInt("radarRangeNm", 0),
                 radarAirports = o.optBoolean("radarAirports", true),
+                radarTilted = o.optBoolean("radarTilted", false),
                 appearance = Appearance.ofKey(o.optString("appearance")),
             )
         }

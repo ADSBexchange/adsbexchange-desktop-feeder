@@ -49,7 +49,7 @@ fun FeederSettings.shownAltitudeUnit(region: AltitudeUnit = AltitudeUnit.forRegi
 
 /**
  * An altitude saved before 0.5.21, when Settings took metres only, on a PC whose region gives
- * heights in feet: it may be feet typed as metres, so the Status screen asks once whether it's right.
+ * heights in feet: it may be feet typed as metres, so the Overview page asks once whether it's right.
  */
 fun FeederSettings.altitudeNeedsCheck(region: AltitudeUnit = AltitudeUnit.forRegion()): Boolean =
     altitudeUnit == null && mlatAltitudeM() != null && region == AltitudeUnit.FEET

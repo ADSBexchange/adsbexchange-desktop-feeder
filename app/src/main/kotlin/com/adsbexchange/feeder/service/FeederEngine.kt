@@ -1,7 +1,11 @@
 package com.adsbexchange.feeder.service
 
 import com.adsbexchange.feeder.data.ConnectFailure
+import com.adsbexchange.feeder.data.FeedCondition
+import com.adsbexchange.feeder.data.FeedLogRecorder
+import com.adsbexchange.feeder.data.FeedLogStore
 import com.adsbexchange.feeder.data.FeedLogWatcher
+import com.adsbexchange.feeder.data.FeedTimeline
 import com.adsbexchange.feeder.data.FeedState
 import com.adsbexchange.feeder.data.FeedWatchdog
 import com.adsbexchange.feeder.data.FeederPaths
@@ -13,10 +17,15 @@ import com.adsbexchange.feeder.data.FeederStatus.State
 import com.adsbexchange.feeder.data.HistoryRecorder
 import com.adsbexchange.feeder.data.HistorySamples
 import com.adsbexchange.feeder.data.HistoryStore
+import com.adsbexchange.feeder.data.FlightPath
+import com.adsbexchange.feeder.data.FlightPaths
 import com.adsbexchange.feeder.data.Lan
 import com.adsbexchange.feeder.data.MlatReadiness
 import com.adsbexchange.feeder.data.MlatStatus
 import com.adsbexchange.feeder.data.ReceiverSource
+import com.adsbexchange.feeder.data.ReceiverStatusReader
+import com.adsbexchange.feeder.data.ReceptionLog
+import com.adsbexchange.feeder.data.ReceptionSample
 import com.adsbexchange.feeder.data.StationLocation
 import com.adsbexchange.feeder.data.RestartBudget
 import com.adsbexchange.feeder.data.ShareStatus
@@ -157,6 +166,8 @@ class FeederEngine(
     private var crashLoopAlerted = false
     /** What the last stick check found missing, so the log says it once rather than every check. */
     private var waitingFor: Reason? = null
+    /** The other sticks plugged in while waiting for the chosen one, as last logged. */
+    private var otherSticks = emptyList<FeederStatus.OtherStick>()
     /** See [autoSetUpDriver]: the automatic driver setup is tried once per app run. */
     private var autoDriverSetupTried = false
     private var ticks = 0
@@ -199,6 +210,21 @@ class FeederEngine(
     private var history: HistoryRecorder? = null
     private var historyStore: HistoryStore? = null
     private var lastAircraftSampleMtime = 0L
+    /** For the radar's replay. Kept across runs, so a restart doesn't empty it. */
+    private val flightPathRecorder = FlightPaths()
+    private val aircraftReader = ReceiverStatusReader(paths)
+    private val _flightPaths = MutableStateFlow<Map<String, FlightPath>>(emptyMap())
+    /** Where every aircraft heard was over the last 17 minutes. */
+    val flightPaths: StateFlow<Map<String, FlightPath>> = _flightPaths.asStateFlow()
+    /** For the Graphs page. Kept across runs, so a restart doesn't cut its 5 minutes short. */
+    private val receptionLog = ReceptionLog(paths.graphsDir)
+    /** When it wasn't feeding; null until the saved one has been read. See [noteFeeding]. */
+    private var feedLog: FeedLogRecorder? = null
+    private var feedLogSavedMs = 0L
+    private var feedLogUnreadable = false
+    private val _feedTimeline = MutableStateFlow<FeedTimeline?>(null)
+    /** When this PC wasn't feeding, and why; for the Overview and Graphs pages. */
+    val feedTimeline: StateFlow<FeedTimeline?> = _feedTimeline.asStateFlow()
     private val watchdog = FeedWatchdog()
     /** readsb's message count from the latest stats sample, for [watchdog] (sampled with the history). */
     private var latestMessages: Long? = null
@@ -224,6 +250,12 @@ class FeederEngine(
 
     private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 16)
     val events: SharedFlow<Event> = _events.asSharedFlow()
+
+    init {
+        // For as long as the app runs, not just while readsb does: this is what notes that it doesn't.
+        executor.scheduleWithFixedDelay(guarded("noting whether it's feeding", OnError.LOG) { noteFeeding() },
+            0, FEED_CHECK_MS, TimeUnit.MILLISECONDS)
+    }
 
     /** Starts the History tab's range plot again (e.g. after moving the antenna). Running or not. */
     fun resetRange() {
@@ -268,8 +300,12 @@ class FeederEngine(
     /** At app exit: stops readsb without changing the user's start/stop choice. Waits until stopped. */
     fun shutdown() {
         runCatching {
-            executor.submit(guarded("shutting down", OnError.STOP) { stopRun(Reason.NONE, rememberStop = false) })
-                .get(10, TimeUnit.SECONDS)
+            executor.submit(guarded("shutting down", OnError.STOP) {
+                // First, while the status still says what it was doing until now.
+                noteFeeding(save = true)
+                runCatching { receptionLog.flush() }.onFailure { log("graphs: not saved: $it") }
+                stopRun(Reason.NONE, rememberStop = false)
+            }).get(10, TimeUnit.SECONDS)
         }
         executor.shutdownNow()
     }
@@ -414,7 +450,7 @@ class FeederEngine(
                 device = runStick
                 if (scan != null) {
                     when (val pick = StickChoice.pick(scan, runStick, s.lastStickSerial)) {
-                        is StickChoice.Pick.Wait -> return waitForStick(pick)
+                        is StickChoice.Pick.Wait -> return waitForStick(pick, scan)
                         is StickChoice.Pick.Use -> {
                             stick = pick.stick
                             device = pick.device
@@ -501,11 +537,14 @@ class FeederEngine(
     }
 
     /** No usable stick yet: say why, and look again shortly. readsb isn't started. */
-    private fun waitForStick(wait: StickChoice.Pick.Wait) {
+    private fun waitForStick(wait: StickChoice.Pick.Wait, scan: SdrScan) {
         val reason = wait.reason
         val stick = wait.stick
+        val others = if (reason != Reason.CHOSEN_STICK_MISSING) emptyList()
+            else scan.sticks.map { FeederStatus.OtherStick(it.name, it.serial?.takeIf(StickChoice::selectable)) }
         if (reason != waitingFor) {
             waitingFor = reason
+            otherSticks = emptyList()
             log(when {
                 reason == Reason.CHOSEN_STICK_MISSING ->
                     "the RTL-SDR chosen in Settings (serial $runStick) isn't plugged in; waiting for it"
@@ -513,10 +552,14 @@ class FeederEngine(
                 else -> "${stick.name} (${stick.vid}:${stick.pid}) has driver ${stick.driver ?: "none"}, not WinUSB; waiting for driver setup"
             })
         }
+        if (others != otherSticks) {
+            otherSticks = others
+            if (others.isNotEmpty()) log("plugged in instead: " + others.joinToString { "${it.name} (serial ${it.serial ?: "unusable"})" })
+        }
         publish {
             it.copy(
                 state = State.STARTING, reason = reason, stickName = stick?.name, stickDriver = stick?.driver,
-                stickSerial = runStick.takeIf { reason == Reason.CHOSEN_STICK_MISSING },
+                stickSerial = runStick.takeIf { reason == Reason.CHOSEN_STICK_MISSING }, otherSticks = others,
                 feeding = false, feedState = FeedState.UNKNOWN, source = null, sourceState = FeedState.UNKNOWN,
                 connectedSinceMs = null,
             )
@@ -619,6 +662,11 @@ class FeederEngine(
             }
         }
         recordHistory(visible)
+        if (ticks % FLIGHT_PATH_TICKS == 0) {
+            // Whether the window is open or not: see FlightPaths. The time is readsb's, so one that hangs adds nothing.
+            aircraftReader.aircraft()?.let { (aircraft, at) -> _flightPaths.value = flightPathRecorder.update(aircraft, at) }
+        }
+        if (ticks % RECEPTION_SAMPLE_TICKS == RECEPTION_SAMPLE_TICKS - 1) recordReception()
         watchFeed(s)
         updateMlat(s, visible)
         updateStats(s, visible)
@@ -652,7 +700,7 @@ class FeederEngine(
                 unpluggedAlerted = true
                 _events.tryEmit(Event.StickUnplugged)
             }
-            return waitForStick(gone)
+            return waitForStick(gone, scan)
         }
         // A crash loop (a failing stick or cable, or another program using the stick): stop and say
         // so, rather than restarting for ever. Start, or the next app start, tries again.
@@ -893,7 +941,7 @@ class FeederEngine(
     }
 
     /**
-     * "Feeding stopped" alerts; see [FeedWatchdog]. A problem is shown on the Status screen while it
+     * "Feeding stopped" alerts; see [FeedWatchdog]. A problem is shown on the Overview page while it
      * lasts and announced once in the tray; recovery is announced only after an announced problem.
      */
     private fun watchFeed(settings: FeederSettings) {
@@ -979,7 +1027,7 @@ class FeederEngine(
     /**
      * Every [mlatLogEveryMs] while MLAT is connected, a log line with the server's view of this
      * feeder's timing (nearby feeders in sync, outliers, bad-sync timeout) and what was sent. The
-     * Status screen shows these live; the log keeps them, so a long run leaves a record of whether
+     * Overview page shows these live; the log keeps them, so a long run leaves a record of whether
      * MLAT synchronised (the question raised about MLAT on Windows).
      */
     private fun logMlatSync(s: MlatClient.Stats) {
@@ -1064,6 +1112,38 @@ class FeederEngine(
         if (ticks % (if (visible) HISTORY_SAVE_VISIBLE_TICKS else HISTORY_SAVE_HIDDEN_TICKS) == 0) saveHistory()
     }
 
+    /** The receiver's figures for the Graphs page, once a minute: readsb's own cover the last minute. */
+    private fun recordReception() {
+        val sample = ReceptionSample.read(paths) ?: return
+        runCatching { receptionLog.add(sample, System.currentTimeMillis()) }.onFailure { log("graphs: not saved: $it") }
+    }
+
+    /**
+     * Notes whether this PC is feeding (see [FeedLogRecorder]), every [FEED_CHECK_MS] for as long as
+     * the app runs. Saved when a gap starts, every 5 minutes and on quitting, so after a power cut
+     * the time off can come out up to 5 minutes long.
+     */
+    private fun noteFeeding(save: Boolean = false) {
+        val store = FeedLogStore(paths, ::log)
+        val recorder = feedLog ?: try {
+            FeedLogRecorder(store.load()).also { feedLog = it }
+        } catch (e: IOException) {
+            // There, but it can't be read just now: tried again at the next check, never saved over.
+            if (!feedLogUnreadable) log("feed log: can't be read ($e); trying again")
+            feedLogUnreadable = true
+            return
+        }
+        val now = System.currentTimeMillis()
+        val gapsBefore = recorder.timeline?.gaps?.size
+        recorder.onCheck(FeedCondition.of(_status.value, feedingOn = settings?.feedAdsbx ?: true), now)
+        val timeline = recorder.timeline ?: return
+        _feedTimeline.value = timeline
+        if (save || timeline.gaps.size != gapsBefore || now - feedLogSavedMs >= FEED_LOG_SAVE_MS) {
+            feedLogSavedMs = now // also when it fails, so a full disk doesn't fill the log
+            runCatching { paths.base.mkdirs(); store.save(timeline) }.onFailure { log("feed log: not saved: $it") }
+        }
+    }
+
     private fun saveHistory() {
         val store = historyStore ?: return
         runCatching { history?.save(store, System.currentTimeMillis()) }.onFailure { log("history: not saved: $it") }
@@ -1141,6 +1221,10 @@ class FeederEngine(
         fun defaultRestartDelayMs(failedStarts: Int, noSdr: Boolean): Long = 1000L *
             if (noSdr) NO_SDR_RETRY_S else (RESTART_MIN_S shl failedStarts.coerceAtMost(3)).coerceAtMost(RESTART_MAX_S)
         private const val MLAT_COUNTERS_EVERY_TICKS = 2
+        private const val FLIGHT_PATH_TICKS = 5 // 10 s
+        private const val RECEPTION_SAMPLE_TICKS = 30 // 1 min
+        private const val FEED_CHECK_MS = 10_000L
+        private const val FEED_LOG_SAVE_MS = 5 * 60_000L
         private const val HISTORY_SAMPLE_VISIBLE_TICKS = 5 // 10 s
         private const val HISTORY_SAMPLE_HIDDEN_TICKS = 30 // 1 min
         private const val HISTORY_SAVE_VISIBLE_TICKS = 5 // 10 s

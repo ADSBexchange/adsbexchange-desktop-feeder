@@ -14,6 +14,8 @@ data class ReceiverStatus(
     val noiseDbfs: Double?,
     val samplesDropped: Long?,
     val maxRangeNm: Double?,
+    /** As [maxRangeNm], over the last 15 minutes rather than the last one. */
+    val maxRange15Nm: Double? = null,
     /** Connection state of readsb's feed connector, parsed from its log. */
     val feedState: FeedState,
     /** This run's totals: messages decoded, bytes readsb sent on the feed, aircraft (tracks) seen. */
@@ -47,6 +49,14 @@ data class Aircraft(
     val seenSecondsAgo: Double?,
     /** How old the position is, s. readsb keeps reporting a position for a while after the last one. */
     val seenPosSecondsAgo: Double? = null,
+    /** Climbing (positive) or descending, ft/min. */
+    val verticalRateFpm: Int? = null,
+    /** The transponder code: four digits, each 0 to 7. */
+    val squawk: String? = null,
+    /** The kind of aircraft it says it is: ADS-B's emitter category, such as "A3" (large) or "A7" (helicopter). */
+    val category: String? = null,
+    /** The emergency it's reporting, by readsb's name for it ("general", "nordo"), or null for none. */
+    val emergency: String? = null,
 )
 
 enum class FeedState { UNKNOWN, CONNECTED, DISCONNECTED }
@@ -102,6 +112,7 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             noiseDbfs = local?.optDoubleOrNull("noise"),
             samplesDropped = local?.takeIf { it.has("samples_dropped") }?.optLong("samples_dropped"),
             maxRangeNm = stats?.optDoubleOrNull("max_distance")?.let { it / 1852.0 },
+            maxRange15Nm = statsRoot?.optJSONObject("last15min")?.optDoubleOrNull("max_distance")?.takeIf { it > 0 }?.let { it / 1852.0 },
             feedState = feedTarget?.let { feedStateFromLog(logLines, it) } ?: FeedState.UNKNOWN,
             messagesTotal = messages,
             // The feed alone, not bytes_out: see HistorySamples.Stats.
@@ -114,6 +125,14 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             lastError = lastErrorFromLog(logLines)?.let(::redactLocation),
             logTail = logLines.takeLast(LOG_TAIL_LINES).map(::redactLocation),
         )
+    }
+
+    /** The aircraft readsb hears and when it said so (ms), without the rest; null if it hasn't yet. */
+    fun aircraft(): Pair<List<Aircraft>, Long>? {
+        val json = paths.aircraftJson.readJson() ?: return null
+        val now = json.optDoubleOrNull("now") ?: return null
+        val list = json.optJSONArray("aircraft") ?: return null
+        return (0 until list.length()).map { parseAircraft(list.getJSONObject(it), null, null) } to (now * 1000).toLong()
     }
 
     private fun parseAircraft(o: JSONObject, rxLat: Double?, rxLon: Double?): Aircraft {
@@ -136,6 +155,11 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             rssi = o.optDoubleOrNull("rssi"),
             seenSecondsAgo = o.optDoubleOrNull("seen"),
             seenPosSecondsAgo = o.optDoubleOrNull("seen_pos"),
+            // Some aircraft send only the GPS rate; the barometric one goes with the altitude shown.
+            verticalRateFpm = (o.optDoubleOrNull("baro_rate") ?: o.optDoubleOrNull("geom_rate"))?.toInt(),
+            squawk = o.optString("squawk").ifBlank { null },
+            category = o.optString("category").ifBlank { null },
+            emergency = o.optString("emergency").takeUnless { it.isBlank() || it == "none" },
         )
     }
 

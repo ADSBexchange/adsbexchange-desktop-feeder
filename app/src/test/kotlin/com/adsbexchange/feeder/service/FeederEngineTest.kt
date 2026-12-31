@@ -145,6 +145,9 @@ class FeederEngineTest {
         }
         val want = expected.getJSONArray("aircraft").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("hex") } }
         assertTrue("decoded $hexes, expected $want", hexes.containsAll(want))
+        // Where they were, for the radar's replay: in memory, whether the window is open or not.
+        val flown = engine.flightPaths.value
+        assertTrue("paths of ${flown.keys}", flown.isNotEmpty() && hexes.containsAll(flown.keys))
         Thread.sleep(500)
         assertTrue("feed reached the sink", received.size() > 1000)
         // readsb sent the feeder ID it read from --uuid-file, and the ID isn't in the log.
