@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
 
 /**
  * Development only (test sources; never in the MSI): the real window and engine, running readsb.exe
- * on a synthetic capture so the Status, Aircraft and History screens show live data without a
+ * on a synthetic capture so the Overview, Aircraft and History pages show live data without a
  * stick. The feed goes to a sink in this process and MLAT to tools/mlat-sim/FakeMlatServer.java,
  * both on 127.0.0.1: nothing reaches ADS-B Exchange. Settings and history go to a temporary folder.
  *

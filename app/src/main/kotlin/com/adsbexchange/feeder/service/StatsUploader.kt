@@ -38,7 +38,7 @@ class StatsUploader(private val config: Config, private val log: (String) -> Uni
         val intervalMs: Long = INTERVAL_MS,
     )
 
-    /** For the Status screen. */
+    /** For the Overview page. */
     data class Stats(
         val uploads: Long = 0,
         val bytesSent: Long = 0,

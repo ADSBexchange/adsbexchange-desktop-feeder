@@ -22,6 +22,10 @@ class FeederPaths(val base: File) {
     /** Written by the feeder engine; see [HistoryStore]. */
     val historyFile = File(base, "history.json")
     val historyAircraftFile = File(base, "history_aircraft.bin")
+    /** When this PC wasn't feeding, and why; see [FeedLogStore]. */
+    val feedLogFile = File(base, "feed-log.json")
+    /** What the receiver heard over time, for the Graphs page; see [ReceptionLog]. */
+    val graphsDir = File(base, "graphs")
     /** Held while the app runs, so a second copy doesn't start a second feeder. */
     val lockFile = File(base, "app.lock")
 
@@ -151,7 +155,7 @@ data class FeederSettings(
     val antennaAltitudeM: Double? = null,
     /**
      * The unit the altitude was typed in, saved by Settings since 0.5.21 (or by confirming it on the
-     * Status screen). Null for an altitude saved before then, when Settings took metres only; see
+     * Overview page). Null for an altitude saved before then, when Settings took metres only; see
      * [altitudeNeedsCheck].
      */
     val altitudeUnit: AltitudeUnit? = null,

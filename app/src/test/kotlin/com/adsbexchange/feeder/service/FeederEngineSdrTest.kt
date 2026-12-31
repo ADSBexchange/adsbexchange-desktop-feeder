@@ -1,5 +1,8 @@
 package com.adsbexchange.feeder.service
 
+import com.adsbexchange.feeder.data.FeedCondition
+import com.adsbexchange.feeder.data.FeedLogStore
+import com.adsbexchange.feeder.data.FeedTimeline
 import com.adsbexchange.feeder.data.FeederPaths
 import com.adsbexchange.feeder.data.FeederSettings
 import com.adsbexchange.feeder.data.FeederStatus
@@ -74,8 +77,32 @@ class FeederEngineSdrTest {
         engine = newEngine(auto)
     }
 
+    /** Without readsb there are no checks on it, but the time without feeding is still noted, and why. */
+    @Test
+    fun notesThatItIsNotFeeding() {
+        restartEngine(auto = false)
+        engine.start()
+        awaitTimeline("the first check") { true }
+        engine.shutdown()
+        val saved = FeedLogStore(paths).load()!!
+        assertTrue("known up to quitting", saved.untilMs >= saved.sinceMs)
+        assertTrue("nothing worth noting in a second", saved.gaps.isEmpty())
+        // The next start, an hour later: the app was closed in between.
+        FeedLogStore(paths).save(FeedTimeline(saved.sinceMs - 7_200_000, saved.untilMs - 3_600_000))
+        engine = newEngine(autoSetUp = false)
+        awaitTimeline("the time it was closed") { it.gaps.singleOrNull()?.condition == FeedCondition.OFF }
+    }
+
     @After
     fun tearDown() = engine.shutdown()
+
+    private fun awaitTimeline(what: String, test: (FeedTimeline) -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (engine.feedTimeline.value?.let(test) != true) {
+            assertTrue("$what, got ${engine.feedTimeline.value}", System.currentTimeMillis() < deadline)
+            Thread.sleep(20)
+        }
+    }
 
     private fun awaitStatus(what: String, test: (FeederStatus) -> Boolean): FeederStatus {
         val deadline = System.currentTimeMillis() + 10_000

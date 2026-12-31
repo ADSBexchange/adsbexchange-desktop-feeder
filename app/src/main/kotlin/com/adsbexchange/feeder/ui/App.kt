@@ -52,17 +52,18 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 
 private enum class Page(val title: String) {
-    STATUS("Status"), RADAR("Radar"), AIRCRAFT("Aircraft"), HISTORY("History"), SETTINGS("Settings")
+    OVERVIEW("Overview"), RADAR("Radar"), AIRCRAFT("Aircraft"), GRAPHS("Graphs"), HISTORY("History"), SETTINGS("Settings")
 }
 
 /** The window's content. Only composed while the window is shown, so its polling stops when hidden. */
 @Composable
 fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? = null) {
     val status by engine.status.collectAsState()
+    val timeline by engine.feedTimeline.collectAsState()
     var receiver by remember { mutableStateOf<ReceiverStatus?>(null) }
     var feed by remember { mutableStateOf(FeedStats()) }
     var history by remember { mutableStateOf<History?>(null) }
-    var page by remember { mutableStateOf(Page.STATUS) }
+    var page by remember { mutableStateOf(Page.OVERVIEW) }
     // For Settings > Receiver's list of sticks; the engine has its own.
     val sdrProbe = remember { SdrDriver.HelperProbe(SdrDriver.findExecutable()) }
     var usage by remember { mutableStateOf<ResourceMonitor.Usage?>(null) }
@@ -97,14 +98,15 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
             delay(1_000)
         }
     }
-    // The engine saves history.json every 10 s while the window is open. The radar draws its range plot.
+    // The engine saves history.json every 10 s while the window is open. The radars draw its range plot.
     // Re-read at once after the History tab changes something (refresh), as well as every 5 s.
     var historyRefresh by remember { mutableStateOf(0) }
     LaunchedEffect(page, historyRefresh) {
         if (historyRefresh > 0) delay(500) // the engine applies a reset on its own thread
-        while (page == Page.HISTORY || page == Page.RADAR) {
+        while (page == Page.HISTORY || page == Page.RADAR || page == Page.OVERVIEW) {
             history = withContext(Dispatchers.IO) { History.read(paths) }
-            delay(5_000)
+            // The Overview is what's left open all day, and its radar's outline hardly changes.
+            delay(if (page == Page.OVERVIEW) 60_000 else 5_000)
         }
     }
 
@@ -145,11 +147,16 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
                 }
                 Column(Modifier.fillMaxSize().padding(16.dp)) {
                     when (page) {
-                        Page.STATUS -> StatusScreen(status, receiver, feed, paths,
+                        Page.OVERVIEW -> OverviewScreen(status, receiver, feed, timeline, trailMap, history?.rangeNm, paths,
                             onStart = { engine.start() }, onStop = { engine.stop() },
                             onSetUpDriver = { engine.setUpDriver() },
+                            onUseStick = { serial ->
+                                FeederSettings.update(paths) { it.copy(stickSerial = serial) }
+                                engine.start() // now, rather than at its next look for the stick
+                            },
                             onOpenSettings = { page = Page.SETTINGS },
-                            onShowAircraft = { page = Page.AIRCRAFT }, usage = usage)
+                            onShowAircraft = { page = Page.AIRCRAFT }, onShowRadar = { page = Page.RADAR },
+                            onShowGraphs = { page = Page.GRAPHS }, usage = usage)
                         Page.RADAR -> RadarScreen(
                             receiver, running = status.state == FeederStatus.State.RUNNING, trails = trailMap,
                             coverage = history?.rangeNm, rangeNm = radarRangeNm,
@@ -165,6 +172,7 @@ fun FeederApp(engine: FeederEngine, paths: FeederPaths, updates: UpdateChecker? 
                             },
                         )
                         Page.AIRCRAFT -> AircraftScreen(receiver)
+                        Page.GRAPHS -> GraphsScreen(paths, timeline)
                         Page.HISTORY -> HistoryScreen(
                             history,
                             statsPageUrl = remember(page) { StatsUploader.statsPageUrl(FeederSettings.load(paths).uuid) },

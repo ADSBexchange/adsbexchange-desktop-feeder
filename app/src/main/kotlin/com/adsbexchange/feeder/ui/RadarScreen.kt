@@ -74,9 +74,25 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** An aircraft with a position, placed relative to the receiver. */
-private class Blip(val aircraft: Aircraft, val distanceNm: Double, val bearingDeg: Double) {
+internal class Blip(val aircraft: Aircraft, val distanceNm: Double, val bearingDeg: Double) {
     val stale get() = (aircraft.seenPosSecondsAgo ?: 0.0) > RadarMath.STALE_POSITION_S
 }
+
+/** The aircraft with a position recent enough to show, or null when the receiver's own isn't known. */
+internal fun placeAround(r: ReceiverStatus): List<Blip>? {
+    val rxLat = r.receiverLat ?: return null
+    val rxLon = r.receiverLon ?: return null
+    return r.aircraft.mapNotNull { a ->
+        val lat = a.lat ?: return@mapNotNull null
+        val lon = a.lon ?: return@mapNotNull null
+        if ((a.seenPosSecondsAgo ?: 0.0) > RadarMath.MAX_POSITION_AGE_S) return@mapNotNull null
+        val (d, b) = RadarMath.distanceBearing(rxLat, rxLon, lat, lon)
+        Blip(a, d, b)
+    }
+}
+
+/** Until most directions have heard something it's a star of spokes rather than an outline, so wait. */
+internal fun coverageOutline(coverage: List<Double>?): List<Double>? = coverage?.takeIf { it.count { nm -> nm > 0 } * 2 >= it.size }
 
 /**
  * What this receiver hears, around it, north at the top. Positions only, with no map underneath,
@@ -103,13 +119,7 @@ fun RadarScreen(
         return CenteredMessage("The radar needs the receiver's position. Set it in Settings, under Receiver position.")
     }
 
-    val blips = r.aircraft.mapNotNull { a ->
-        val lat = a.lat ?: return@mapNotNull null
-        val lon = a.lon ?: return@mapNotNull null
-        if ((a.seenPosSecondsAgo ?: 0.0) > RadarMath.MAX_POSITION_AGE_S) return@mapNotNull null
-        val (d, b) = RadarMath.distanceBearing(rxLat, rxLon, lat, lon)
-        Blip(a, d, b)
-    }
+    val blips = placeAround(r).orEmpty()
     var autoNm by remember { mutableStateOf<Int?>(null) }
     val auto = RadarMath.autoRange(blips.maxOfOrNull { it.distanceNm }, autoNm)
     SideEffect { autoNm = auto }
@@ -120,8 +130,7 @@ fun RadarScreen(
     }
     var selected by remember { mutableStateOf<String?>(null) }
     val selectedBlip = blips.firstOrNull { it.aircraft.hex == selected }
-    // Until most directions have heard something it's a star of spokes rather than an outline, so wait.
-    val outline = coverage?.takeIf { it.count { nm -> nm > 0 } * 2 >= it.size }
+    val outline = coverageOutline(coverage)
     val beyond = blips.count { it.distanceNm > shownNm }
     val header = buildString {
         append("${r.aircraft.size} aircraft · ${blips.size - beyond} on the radar")
@@ -205,11 +214,12 @@ private fun RangeChips(chosen: Int, auto: Int, onChoose: (Int) -> Unit) {
     }
 }
 
+/** The radar itself. [namesOnly] leaves the altitudes out of the labels, for the Overview's small one. */
 @Composable
-private fun RadarCanvas(
+internal fun RadarCanvas(
     blips: List<Blip>, trails: Map<String, List<RadarTrails.Point>>, coverage: List<Double>?,
     airports: List<RadarMath.PlacedAirport>, rangeNm: Int,
-    selected: String?, rxLat: Double, rxLon: Double, onSelect: (String?) -> Unit,
+    selected: String?, rxLat: Double, rxLon: Double, onSelect: (String?) -> Unit, namesOnly: Boolean = false,
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -279,7 +289,7 @@ private fun RadarCanvas(
             // Aircraft labels keep clear of the ring labels and the receiver; airport codes keep clear
             // of those and of the aircraft and their labels, and are the ones left out when space runs out.
             val receiver = Rect(center, 8.dp.toPx())
-            val taken = drawLabels(measurer, placed, selected, ringLabels + receiver)
+            val taken = drawLabels(measurer, placed, selected, ringLabels + receiver, namesOnly)
             val icons = placed.map { (_, p) -> Rect(p, 10.dp.toPx()) }
             drawAirportLabels(measurer, airports.map { it.airport.code to toScreen(it.distanceNm, it.bearingDeg) }, taken + icons)
         }
@@ -362,7 +372,7 @@ private fun DrawScope.drawAircraft(blip: Blip, p: Offset, icon: Path, selected: 
  * Returns [avoid] plus where the labels went.
  */
 private fun DrawScope.drawLabels(
-    measurer: TextMeasurer, placed: List<Pair<Blip, Offset>>, selected: String?, avoid: List<Rect>,
+    measurer: TextMeasurer, placed: List<Pair<Blip, Offset>>, selected: String?, avoid: List<Rect>, namesOnly: Boolean,
 ): List<Rect> {
     val shadow = Shadow(Color.Black, blurRadius = 4f)
     val taken = ArrayList(avoid)
@@ -376,7 +386,7 @@ private fun DrawScope.drawLabels(
                 fontWeight = FontWeight.SemiBold, shadow = shadow)) {
                 append(a.callsign ?: a.hex.uppercase(Locale.US))
             }
-            altitudeText(a)?.let {
+            altitudeText(a)?.takeUnless { namesOnly }?.let {
                 append("\n")
                 withStyle(SpanStyle(color = DarkPalette.textSecondary, fontSize = 11.sp, shadow = shadow)) { append(it) }
             }
@@ -539,5 +549,5 @@ private fun details(blip: Blip): String {
     }.joinToString(" · ")
 }
 
-private fun compassPoint(bearingDeg: Double): String =
+internal fun compassPoint(bearingDeg: Double): String =
     listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(((bearingDeg + 22.5) % 360) / 45).toInt()]

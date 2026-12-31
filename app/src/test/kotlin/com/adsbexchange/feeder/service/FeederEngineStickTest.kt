@@ -135,6 +135,7 @@ class FeederEngineStickTest {
         val waiting = awaitStatus("waiting for the chosen stick") { it.reason == Reason.CHOSEN_STICK_MISSING }
         assertEquals(State.STARTING, waiting.state)
         assertEquals("00001090", waiting.stickSerial)
+        assertEquals(listOf(FeederStatus.OtherStick("RTL-SDR Blog V4", "00000978")), waiting.otherSticks)
         Thread.sleep(4_000) // past the next checks
         assertEquals(0, starts.get())
         assertTrue(paths.logFile.readText().contains("the RTL-SDR chosen in Settings (serial 00001090) isn't plugged in"))
@@ -143,6 +144,24 @@ class FeederEngineStickTest {
         scan = SdrScan(listOf(other, feeder))
         awaitStarts(1)
         assertTrue(startLine(), startLine().contains("--device=00001090 "))
+    }
+
+    /** "Use this one" on the Overview: another stick plugged in while waiting for the chosen one. */
+    @Test
+    fun theOtherStickCanBeUsedInstead() {
+        FeederSettings.update(paths) { it.copy(stickSerial = "00001090") }
+        engine.start()
+        assertEquals(emptyList<FeederStatus.OtherStick>(),
+            awaitStatus("waiting for the chosen stick") { it.reason == Reason.CHOSEN_STICK_MISSING }.otherSticks)
+        scan = SdrScan(listOf(other))
+        awaitStatus("the other one noticed") { it.otherSticks.singleOrNull()?.serial == "00000978" }
+        assertTrue(paths.logFile.readText().contains("plugged in instead: RTL-SDR Blog V4 (serial 00000978)"))
+
+        FeederSettings.update(paths) { it.copy(stickSerial = "00000978") }
+        engine.start()
+        awaitStarts(1)
+        assertTrue(startLine(), startLine().contains("--device=00000978 "))
+        assertEquals("no longer waiting", emptyList<FeederStatus.OtherStick>(), engine.status.value.otherSticks)
     }
 
     @Test
