@@ -26,7 +26,7 @@ data class FeederStatus(
     val startedMs: Long? = null,
     /** readsb's exit code, once this run's readsb has ended. */
     val exitCode: Int? = null,
-    /** A "feeding stopped" problem while it lasts (see FeedWatchdog), for the Status screen. */
+    /** A "feeding stopped" problem while it lasts (see FeedWatchdog), for the Overview page. */
     val feedProblem: FeedWatchdog.Problem? = null,
     /**
      * readsb keeps stopping ([RestartBudget.MAX_EXITS] times in a short time) and the engine keeps
@@ -50,6 +50,8 @@ data class FeederStatus(
      * chosen in Settings ([Reason.CHOSEN_STICK_MISSING]), that one's.
      */
     val stickSerial: String? = null,
+    /** While waiting for the stick chosen in Settings: the others that are plugged in, for the user to pick instead. */
+    val otherSticks: List<OtherStick> = emptyList(),
     /** The stick's tuner as librtlsdr names it ("Fitipower FC0013"), once readsb has said; see [Tuners]. */
     val tuner: String? = null,
     /** The driver Windows has bound to the stick when it isn't WinUSB (shown with [Reason.NEEDS_DRIVER]). */
@@ -63,6 +65,9 @@ data class FeederStatus(
     val updatedMs: Long = System.currentTimeMillis(),
 ) {
     enum class State { STOPPED, STARTING, RUNNING }
+
+    /** A plugged-in RTL-SDR: librtlsdr's name for it, and its serial number if it can be chosen by that. */
+    data class OtherStick(val name: String, val serial: String?)
 
     enum class Reason {
         NONE,

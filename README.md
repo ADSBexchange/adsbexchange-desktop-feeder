@@ -82,8 +82,8 @@ properties, Network profile type. Away from home, on a network Windows has as Pu
 stops by itself. The installer adds the Windows Firewall rule this needs; with another firewall
 product, allow TCP port 30005 to the feeder from your own network there.
 
-Uninstalling (Settings > Apps) removes the app and its shortcuts. Your settings and history stay
-in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
+Uninstalling (Settings > Apps) removes the app and its shortcuts. Your settings, history and
+graphs stay in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 
 ## Privacy
 
@@ -96,6 +96,8 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
   connection that only readsb itself may open: any other program that connects is dropped first.
 - **The stats** list the aircraft this PC hears, every 5 seconds. Each aircraft's distance and
   direction from the receiver are only included while MLAT is on.
+- **The graphs and the record of when it was feeding stay on the PC.** They hold what the receiver
+  heard (how many aircraft, how far, how strongly) and when, never where the receiver is.
 - **The feeder ID** marks the feed as coming from this app. Share `readsb.log` only privately,
   since it contains the ID.
 - The app checks GitHub for a newer release twice a day (Settings > About can turn that off).
@@ -105,7 +107,7 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
   Then any device on your network can read the aircraft messages the receiver hears, as they
   arrive: the Beast format has no password. The messages don't include the receiver's position,
   the feeder ID or any setting, but someone who reads them for a while could work out roughly
-  where the receiver is, from which aircraft it hears and how strongly. The Status screen says
+  where the receiver is, from which aircraft it hears and how strongly. The Overview page says
   while it's shared, and how many devices are connected.
 
 ## How it works
@@ -130,6 +132,8 @@ in `%LOCALAPPDATA%\ADS-B Exchange Feeder`.
 | readsb as a child process: stdin pipe for a clean stop, a kill-on-close job so it can't outlive the app | `service/ReadsbProcess.kt` |
 | The MLAT client (a Kotlin port of mlat-client) | `mlat/` |
 | Stats uploads, as ADS-B Exchange's stats package sends them | `service/StatsUploader.kt` |
+| When it wasn't feeding, and whether that was a fault or the PC being off, asleep or paused (`feed-log.json`) | `data/FeedLog.kt` |
+| The figures behind the Graphs page: a line every 5 minutes, a file a month (`graphs/`), kept for two years | `data/ReceptionLog.kt` |
 | Sharing with the network (Settings > Sharing): a one-way copy of readsb's Beast output on the PC's network address | `service/BeastRelay.kt` |
 | Finding sticks and installing WinUSB | `service/SdrDriver.kt`, `native/rtlsdr-driver/` |
 | Which stick readsb opens when there's more than one | `service/StickChoice.kt` |

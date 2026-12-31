@@ -191,7 +191,7 @@ private fun runApp(paths: FeederPaths, args: Array<String>) {
         }
 
         // "Feeding stopped" alerts (Settings > Alert me if feeding stops). Windows can't take a
-        // notification back, so recovery gets its own short one; the Status screen shows a
+        // notification back, so recovery gets its own short one; the Overview page shows a
         // problem for as long as it lasts.
         LaunchedEffect(Unit) {
             engine.events.collect { e -> trayState.sendNotification(notificationFor(e, network = engine.status.value.source != null)) }

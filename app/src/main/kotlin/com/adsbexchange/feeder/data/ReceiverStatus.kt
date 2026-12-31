@@ -14,6 +14,8 @@ data class ReceiverStatus(
     val noiseDbfs: Double?,
     val samplesDropped: Long?,
     val maxRangeNm: Double?,
+    /** As [maxRangeNm], over the last 15 minutes rather than the last one. */
+    val maxRange15Nm: Double? = null,
     /** Connection state of readsb's feed connector, parsed from its log. */
     val feedState: FeedState,
     /** This run's totals: messages decoded, bytes readsb sent on the feed, aircraft (tracks) seen. */
@@ -102,6 +104,7 @@ class ReceiverStatusReader(private val paths: FeederPaths) {
             noiseDbfs = local?.optDoubleOrNull("noise"),
             samplesDropped = local?.takeIf { it.has("samples_dropped") }?.optLong("samples_dropped"),
             maxRangeNm = stats?.optDoubleOrNull("max_distance")?.let { it / 1852.0 },
+            maxRange15Nm = statsRoot?.optJSONObject("last15min")?.optDoubleOrNull("max_distance")?.takeIf { it > 0 }?.let { it / 1852.0 },
             feedState = feedTarget?.let { feedStateFromLog(logLines, it) } ?: FeedState.UNKNOWN,
             messagesTotal = messages,
             // The feed alone, not bytes_out: see HistorySamples.Stats.

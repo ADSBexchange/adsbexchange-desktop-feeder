@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -36,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
@@ -45,32 +43,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adsbexchange.feeder.BuildInfo
 import com.adsbexchange.feeder.data.AltitudeUnit
-import com.adsbexchange.feeder.data.ConnectFailure
 import com.adsbexchange.feeder.data.Appearance
-import com.adsbexchange.feeder.data.FeedState
-import com.adsbexchange.feeder.data.FeedWatchdog
 import com.adsbexchange.feeder.data.FeederPaths
 import com.adsbexchange.feeder.data.FeederSettings
 import com.adsbexchange.feeder.data.FeederStatus
-import com.adsbexchange.feeder.data.FeederStatus.DriverSetup
-import com.adsbexchange.feeder.data.FeederStatus.Reason
 import com.adsbexchange.feeder.data.FeederStatus.State
 import com.adsbexchange.feeder.data.MLAT_ALTITUDE_RANGE_M
 import com.adsbexchange.feeder.data.MlatReadiness
 import com.adsbexchange.feeder.data.ReceiverSource
 import com.adsbexchange.feeder.data.ReceiverStatus
-import com.adsbexchange.feeder.data.RestartBudget
 import com.adsbexchange.feeder.data.ShareStatus
 import com.adsbexchange.feeder.data.Sharing
 import com.adsbexchange.feeder.data.StationLocation
-import com.adsbexchange.feeder.data.Tuners
 import com.adsbexchange.feeder.data.TypedNumber
-import com.adsbexchange.feeder.data.altitudeNeedsCheck
 import com.adsbexchange.feeder.data.mlatAltitudeM
 import com.adsbexchange.feeder.data.mlatReadiness
 import com.adsbexchange.feeder.data.shownAltitudeUnit
 import com.adsbexchange.feeder.service.Autostart
-import com.adsbexchange.feeder.service.ResourceMonitor
 import com.adsbexchange.feeder.service.SdrProbe
 import com.adsbexchange.feeder.service.SdrStick
 import com.adsbexchange.feeder.service.StickChoice
@@ -83,239 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-
-// ---- Status --------------------------------------------------------------------------------
-
-@Composable
-fun StatusScreen(
-    status: FeederStatus,
-    receiver: ReceiverStatus?,
-    feed: FeedStats,
-    paths: FeederPaths,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onSetUpDriver: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onShowAircraft: () -> Unit,
-    usage: ResourceMonitor.Usage? = null,
-) {
-    // Re-read with each status change, and after "The position is the antenna's" or the altitude check below.
-    var settingsVersion by remember { mutableStateOf(0) }
-    val settings = remember(status, settingsVersion) { FeederSettings.load(paths) }
-    val (headline, detail, color) = describe(status)
-    val needsDriver = status.state == State.STARTING && status.reason == Reason.NEEDS_DRIVER
-    ScrollingColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionCard(null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(color)
-                Spacer(Modifier.width(10.dp))
-                Text(headline, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            }
-            if (detail != null) Text(detail, color = Brand.TextSecondary)
-            if (needsDriver) driverSetupText(status.driverSetup)?.let { Text(it, color = Brand.Warn) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (needsDriver) {
-                    val running = status.driverSetup == DriverSetup.RUNNING
-                    Button(onClick = onSetUpDriver, enabled = !running) {
-                        Text(if (running) "Setting up the driver…" else "Set up the driver")
-                    }
-                }
-                if (status.state == State.STOPPED) Button(onClick = onStart) { Text("Start feeding") }
-                else OutlinedButton(onClick = onStop) { Text("Stop") }
-            }
-        }
-        // A tray notification is easy to miss, so a problem stays here while it lasts.
-        status.feedProblem?.let { p ->
-            val at = status.source?.let(ReceiverSource::shown)
-            SectionCard(null) {
-                WarningRow(when (p) {
-                    FeedWatchdog.Problem.SOURCE_DOWN -> "This PC hasn't been able to reach the receiver at $at for 15 " +
-                        "minutes or more. Check that it's switched on and on this network; the feeder keeps retrying."
-                    FeedWatchdog.Problem.FEED_DOWN -> "This PC hasn't been able to send to ADS-B Exchange for 15 minutes or " +
-                        "more. Check its internet connection; the feeder keeps retrying."
-                    FeedWatchdog.Problem.NO_AIRCRAFT -> if (at != null) "No aircraft heard from the receiver at $at for 2 " +
-                        "hours or more. Check that its antenna is connected and that it's receiving."
-                        else "No aircraft heard for 2 hours or more. Check that the antenna is connected and the RTL-SDR " +
-                        "is firmly plugged in."
-                })
-            }
-        }
-        // A tuner that barely reaches 1090 MHz: it runs, but hears little (one that can't, stops; see describe).
-        status.tuner?.takeIf { status.state == State.RUNNING && Tuners.poor(it) }?.let { t ->
-            SectionCard(null) {
-                WarningRow("This RTL-SDR's tuner, the $t, barely reaches 1090 MHz, the frequency aircraft transmit " +
-                    "on, so it hears far fewer aircraft than it could. ${Tuners.ADVICE}")
-            }
-        }
-        // On the first screen while it lasts: what's shared with the network shouldn't take finding.
-        status.share?.takeIf { it.state == Sharing.ON }?.let { share ->
-            SectionCard(null) {
-                Text("Shared with your network at ${share.address}, port ${share.port}: ${devicesConnected(share.clients)}. " +
-                    "Turn it off under Settings, Sharing.", color = Brand.TextSecondary)
-            }
-        }
-        if (settings.location == null) {
-            SectionCard("Set your receiver's position") {
-                Text("readsb needs it to place aircraft, and MLAT needs it accurate to 15 m.", color = Brand.TextSecondary)
-                LinkButton(onClick = onOpenSettings) { Text("Open Settings") }
-            }
-        }
-        settings.mlatAltitudeM()?.takeIf { settings.altitudeNeedsCheck() }?.let { m ->
-            SectionCard("Check your antenna altitude") {
-                Text("It's set to ${AltitudeUnit.describe(m)}. Settings used to take metres only, so if you typed " +
-                    "it in feet, MLAT has the wrong height for your antenna. Is it right?", color = Brand.TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        FeederSettings.update(paths) { it.copy(altitudeUnit = it.shownAltitudeUnit()) }
-                        settingsVersion++
-                    }) { Text("Yes, that's right") }
-                    OutlinedButton(onClick = onOpenSettings) { Text("Change it in Settings") }
-                }
-            }
-        }
-        if (status.state == State.RUNNING && receiver != null) {
-            LiveFeedCard(
-                status, receiver, feed, settings,
-                onShowAircraft = onShowAircraft,
-                onOpenSettings = onOpenSettings,
-                onConfirmAntenna = {
-                    FeederSettings.update(paths) { it.copy(antennaConfirmed = true) }
-                    settingsVersion++
-                },
-            )
-        }
-        val lastError = receiver?.lastError
-        if (lastError != null && status.state != State.RUNNING) {
-            SectionCard("Last message from readsb") {
-                Text(lastError, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Brand.TextSecondary)
-            }
-        }
-        if (usage != null) ResourcesCard(usage, feeding = status.state == State.RUNNING && status.feeding)
-        LinkButton(onClick = { openFolder(paths.root) }) { Text("Open the log folder") }
-    }
-}
-
-/**
- * What the feeder costs this PC (see [ResourceMonitor]). People hesitate to leave something
- * running in the background; the numbers show how little it uses, the same way Task Manager would.
- */
-@Composable
-private fun ResourcesCard(usage: ResourceMonitor.Usage, feeding: Boolean) {
-    SectionCard("Desktop resources") {
-        DetailRow("CPU", usage.cpuPercent?.let {
-            if (it < 0.1) "under 0.1% of this PC" else "%.1f%% of this PC".format(Locale.US, it)
-        } ?: "Measuring…")
-        DetailRow("Memory", usage.memoryBytes?.let { Format.memory(it) } ?: "–")
-        if (feeding) {
-            DetailRow("Sent to ADS-B Exchange", usage.sentBytesPerSec?.let { rate ->
-                "${Format.rate(rate)} · about ${Format.bytes(usage.sentBytesPerMonth!!.toLong())} a month"
-            } ?: "Measuring…")
-        }
-        Text("The feeder and its decoder (readsb) together, measured as Task Manager does, with CPU as a share of " +
-            "the whole PC. The figures include this window.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-private data class Headline(val text: String, val detail: String?, val color: Color)
-
-@Composable
-private fun describe(s: FeederStatus): Headline = when {
-    // A crash loop: shown through its restarts (including the brief runs between them) until a run
-    // stays up or the feed connects. readsb's last line is in the card below.
-    s.sdrFailing && s.state != State.STOPPED && s.feedState != FeedState.CONNECTED && s.source != null -> Headline(
-        "The receiver keeps stopping",
-        "readsb stopped ${RestartBudget.MAX_EXITS} times in ${RestartBudget.WINDOW_MS / 60_000} minutes. The feeder " +
-            "keeps trying every minute; the details are in the log.",
-        Brand.Red)
-    s.sdrFailing && s.state != State.STOPPED && s.feedState != FeedState.CONNECTED -> Headline(
-        "The RTL-SDR keeps failing",
-        "The receiver stopped ${RestartBudget.MAX_EXITS} times in ${RestartBudget.WINDOW_MS / 60_000} minutes. Close " +
-            "any other program that uses the stick (such as SDR#), and check its cable or try another USB port. " +
-            "The feeder keeps trying every minute and starts feeding by itself once the stick works.",
-        Brand.Red)
-    else -> describeState(s)
-}
-
-@Composable
-private fun describeState(s: FeederStatus): Headline = when (s.state) {
-    State.RUNNING -> when {
-        // Reading another receiver over the network: nothing to feed until that's connected.
-        s.source != null && s.sourceState == FeedState.DISCONNECTED -> sourceProblem(s.source, s.sourceFailure)
-        s.source != null && s.sourceState != FeedState.CONNECTED ->
-            Headline("Connecting to your receiver…", "At ${ReceiverSource.shown(s.source)}.", Brand.Warn)
-        !s.feeding -> Headline("Receiving (not feeding)", "Feeding ADS-B Exchange is off in Settings.", Brand.Warn)
-        s.feedState == FeedState.CONNECTED -> Headline("Feeding ADS-B Exchange", null, Brand.Green)
-        else -> Headline("Connecting to ADS-B Exchange…", null, Brand.Warn)
-    }
-    State.STARTING -> when (s.reason) {
-        Reason.NO_SDR -> Headline("Plug in your RTL-SDR",
-            "No RTL-SDR stick found. Feeding starts by itself when you plug one in.", Brand.Warn)
-        Reason.NEEDS_DRIVER -> Headline("Set up your RTL-SDR",
-            "Windows is using ${s.stickDriver?.let { "the \"$it\" driver" } ?: "no driver"} for your " +
-                "${s.stickName ?: "RTL-SDR"}. The feeder needs Windows' WinUSB driver on it instead. " +
-                "Windows will ask for your permission once. Other programs that use the stick as a TV tuner won't work with it afterwards.",
-            Brand.Warn)
-        Reason.UNSUPPORTED_TUNER -> unsupportedTuner(s, "Feeding starts by itself when you plug one in.")
-        Reason.CHOSEN_STICK_MISSING -> Headline("Plug in your RTL-SDR",
-            "The RTL-SDR chosen in Settings (serial ${s.stickSerial}) isn't plugged in. Feeding starts by itself " +
-                "when you plug it in. To use another one, choose it under Settings, Receiver.", Brand.Warn)
-        Reason.ON_BATTERY -> Headline("Paused: on battery",
-            "Feeding pauses while this PC runs on its battery, and starts again by itself when it's plugged in. " +
-                "To keep feeding on battery, turn on Keep feeding on battery in Settings.", Brand.Warn)
-        Reason.READSB_EXITED -> Headline("Restarting the receiver…", "readsb stopped (code ${s.exitCode}). Starting it again shortly.", Brand.Warn)
-        Reason.ENGINE_ERROR -> Headline("Restarting after an error…",
-            "Something unexpected stopped feeding. It starts again by itself shortly; the details are in the log.", Brand.Warn)
-        else -> Headline("Starting…", null, Brand.Warn)
-    }
-    State.STOPPED -> when (s.reason) {
-        Reason.START_FAILED -> Headline("Can't start the receiver", "readsb.exe is missing or couldn't run.", Brand.Red)
-        Reason.ENGINE_ERROR -> Headline("Stopped after an error",
-            "Something unexpected stopped the feeder. Start tries again; the details are in the log.", Brand.Red)
-        Reason.USER_STOPPED -> Headline("Stopped", "Not feeding until you start it again.", Brand.TextSecondary)
-        Reason.UNSUPPORTED_TUNER -> unsupportedTuner(s, "Plug one in, then click Start feeding.")
-        else -> Headline("Stopped", null, Brand.TextSecondary)
-    }
-}
-
-/** The stick's tuner can't tune to 1090 MHz, so feeding stopped (FeederEngine's checkTuner). */
-@Composable
-private fun unsupportedTuner(s: FeederStatus, then: String) = Headline("This RTL-SDR can't receive ADS-B",
-    "Its tuner, the ${s.tuner ?: "one it has"}, can't tune to 1090 MHz, the frequency aircraft transmit on, so it " +
-        "would hear nothing. ${Tuners.ADVICE} $then",
-    Brand.Red)
-
-/** Reading another receiver over the network, and it can't be read: why, as far as readsb could tell. */
-@Composable
-private fun sourceProblem(source: String, failure: ConnectFailure?): Headline {
-    val at = ReceiverSource.shown(source)
-    val host = source.substringBefore(',')
-    val port = source.substringAfter(',')
-    return when (failure) {
-        ConnectFailure.REFUSED -> Headline("Your receiver isn't sending data",
-            "$host answered, but nothing on it accepts connections on port $port. Check that dump1090-fa or readsb " +
-                "is running on it, with Beast output on that port (30005 as standard). The feeder keeps trying.",
-            Brand.Warn)
-        ConnectFailure.NO_ANSWER -> Headline("Can't reach your receiver",
-            "Nothing answered at $at. Check that it's switched on, that the address is right, and that this PC is " +
-                "on the same network: a firewall or a separate network between them stops it too. The feeder keeps trying.",
-            Brand.Warn)
-        ConnectFailure.UNKNOWN_HOST -> Headline("Can't find your receiver",
-            "This PC can't find \"$host\" on the network. Check the name, or enter the receiver's IP address " +
-                "instead (your router lists it). The feeder keeps trying.",
-            Brand.Warn)
-        null -> Headline("Can't reach your receiver",
-            "Nothing from $at. Check that it's switched on and on this network, and that dump1090-fa or readsb on " +
-                "it has Beast output on that port (30005 as standard). The feeder keeps trying.",
-            Brand.Warn)
-    }
-}
-
-private fun driverSetupText(d: DriverSetup): String? = when (d) {
-    DriverSetup.CANCELLED -> "The driver wasn't set up: Windows needs your permission to install it."
-    DriverSetup.FAILED -> "Setting up the driver failed. The log folder has the details."
-    else -> null
-}
 
 // ---- Aircraft ------------------------------------------------------------------------------
 
